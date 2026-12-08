@@ -127,6 +127,9 @@ svg text{font-family:inherit;font-weight:700}
 .queue{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
 .qitem{width:160px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff;font-size:12px}
 .qitem img{width:100%;height:90px;object-fit:cover;display:block;background:#eee}
+.pdf-thumb{height:90px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:#fdecec;color:#c62828;padding:0 6px;text-align:center}
+.pdf-thumb b{font-size:20px}
+.pdf-thumb span{font-size:11px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
 .qitem .st{padding:5px 7px}
 .qitem .st.ok{color:var(--good)} .qitem .st.err{color:var(--bad)}
 .list-row{display:grid;gap:8px;align-items:start;padding:8px 0;border-bottom:1px dashed var(--line)}
@@ -247,13 +250,13 @@ svg text{font-family:inherit;font-weight:700}
     <div class="form-sec">
       <h3>① 画像・テキストから取り込む</h3>
       <div class="drop" id="drop">
-        Excelのキャプチャ（販売明細・社員別進捗）や日報の画像を<br>ここにドロップ／タップして選択／Ctrl+Vで貼り付け
-        <input type="file" id="fileIn" accept="image/*" multiple hidden>
+        販売明細・社員別進捗の<b>PDF</b>や、Excelのキャプチャ・日報の画像を<br>ここにドロップ／タップして選択／Ctrl+Vで貼り付け
+        <input type="file" id="fileIn" accept="application/pdf,.pdf,image/*" multiple hidden>
       </div>
       <div class="queue" id="queue"></div>
       <div class="row" style="margin-top:10px">
-        <button class="btn primary" id="btnExtract" disabled>画像を読み取って反映</button>
-        <button class="btn" id="btnClearQueue">画像をクリア</button>
+        <button class="btn primary" id="btnExtract" disabled>読み取って反映</button>
+        <button class="btn" id="btnClearQueue">ファイルをクリア</button>
       </div>
       <details style="margin-top:12px">
         <summary class="sub" style="cursor:pointer">LINEの日報テキストを貼り付けて取り込む</summary>
@@ -813,12 +816,19 @@ async function del(){
 /* ---------- 画像・テキストの取り込み ---------- */
 let queue = [];
 function addFiles(files){
-  [...files].filter(f => f.type.startsWith('image/')).forEach(f => queue.push({file:f, url:URL.createObjectURL(f), st:'待機中', cls:''}));
+  [...files].filter(f => f.type.startsWith('image/') || isPdf(f)).forEach(f => {
+    if (isPdf(f) && f.size > 20 * 1024 * 1024){ toast(f.name + ' は20MBを超えるため読み取れません'); return; }
+    queue.push({file:f, pdf:isPdf(f), url:isPdf(f) ? '' : URL.createObjectURL(f), st:'待機中', cls:''});
+  });
   renderQueue();
 }
 function renderQueue(){
-  $('#queue').innerHTML = queue.map(q => `<div class="qitem"><img src="${q.url}" alt=""><div class="st ${q.cls}">${esc(q.st)}</div></div>`).join('');
+  $('#queue').innerHTML = queue.map(q => `<div class="qitem">${q.pdf ? `<div class="pdf-thumb"><b>PDF</b><span>${esc(q.file.name)}</span></div>` : `<img src="${q.url}" alt="">`}<div class="st ${q.cls}">${esc(q.st)}</div></div>`).join('');
   $('#btnExtract').disabled = !queue.some(q => q.cls !== 'ok');
+}
+const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+function fileToBase64(file){
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(new Error('ファイルを読み込めません')); r.readAsDataURL(file); });
 }
 function imageToBase64(file){
   return new Promise((res, rej) => {
@@ -831,46 +841,56 @@ function imageToBase64(file){
   });
 }
 const KIND_LABEL = {sales_detail:'販売明細', staff_progress:'社員別進捗', daily_report:'日報', unknown:'判別不可'};
+const kindsOf = x => { const k = (x.kinds && x.kinds.length ? x.kinds : [x.kind]).filter(v => v && v !== 'unknown');
+  // kinds の書き漏れに備えて、中身がある帳票も拾う
+  if (x.sales_rows && x.sales_rows.length && !k.includes('sales_detail')) k.push('sales_detail');
+  if (x.staff && x.staff.length && !k.includes('staff_progress')) k.push('staff_progress');
+  return [...new Set(k)]; };
 function mergeExtraction(x){
   const d = draft, h = x.header || {};
   if (h.period && !d.period) d.period = String(h.period).replace(/期/g, '');
   if (h.month && !d.month) d.month = String(h.month).replace(/月度?/g, '');
   if (h.store && !d.store) d.store = h.store;
   if (h.report_date && !d.id) d.report_date = h.report_date;
-  let msg = KIND_LABEL[x.kind] || x.kind;
-  if (x.kind === 'sales_detail'){
-    d.sales_rows = (x.sales_rows || []).map(s => Object.assign({}, s)); msg += ` ${d.sales_rows.length}台`;
-  } else if (x.kind === 'staff_progress'){
-    d.summary = Object.assign({}, d.summary, x.summary || {});
-    d.staff = (x.staff || []).filter(s => s.name).map(normStaff);
-    d.total = x.total ? normStaff(Object.assign({name:'TOTAL'}, x.total)) : sumStaff(d.staff);
-    const w = x.workdays || {}; ['month_days','elapsed_days','remaining_days','planned_gp_k','daily_gp_target_k'].forEach(k => { if (w[k] != null) d.workdays[k] = w[k]; });
-    if (d.total && d.total.gp.target != null && d.target_man == null) d.target_man = man(d.total.gp.target);
-    const ga = first(d.total && d.total.gp.actual, d.summary.gp_k); if (ga != null) d.actual_man = man(ga);
-    msg += ` ${d.staff.length}名`;
-  } else if (x.kind === 'daily_report'){
-    const r = x.daily_report || {};
-    ['target_man','breakeven_man','actual_man','store_close_rate','sales_close_rate'].forEach(k => { if (r[k] != null) d[k] = r[k]; });
-    if (r.prospects && r.prospects.length) d.prospects = r.prospects.join('\n');
-    if (r.collect_wait && r.collect_wait.length) d.collect_wait = r.collect_wait.join('\n');
-    if (r.deals && r.deals.length) d.deals = r.deals.map(z => ({staff:z.staff || '', stock_nos:(z.stock_nos || []).join('/')}));
-    if (r.inquiries_today) d.inq_today = Object.assign({}, r.inquiries_today);
-    if (r.inquiries_total) d.inq_total = Object.assign({}, r.inquiries_total);
-    if (r.voices && r.voices.length) d.voices = r.voices.map(v => ({staff:v.staff || '', text:v.text || '', customer:v.customer || ''}));
-  }
-  return msg;
+  const msgs = [];
+  kindsOf(x).forEach(kind => {
+    if (kind === 'sales_detail'){
+      d.sales_rows = (x.sales_rows || []).map(s => Object.assign({}, s)); msgs.push(`販売明細 ${d.sales_rows.length}台`);
+    } else if (kind === 'staff_progress'){
+      d.summary = Object.assign({}, d.summary, x.summary || {});
+      d.staff = (x.staff || []).filter(s => s.name).map(normStaff);
+      d.total = x.total ? normStaff(Object.assign({name:'TOTAL'}, x.total)) : sumStaff(d.staff);
+      const w = x.workdays || {}; ['month_days','elapsed_days','remaining_days','planned_gp_k','daily_gp_target_k'].forEach(k => { if (w[k] != null) d.workdays[k] = w[k]; });
+      if (d.total && d.total.gp.target != null && d.target_man == null) d.target_man = man(d.total.gp.target);
+      const ga = first(d.total && d.total.gp.actual, d.summary.gp_k); if (ga != null) d.actual_man = man(ga);
+      msgs.push(`社員別進捗 ${d.staff.length}名`);
+    } else if (kind === 'daily_report'){
+      const r = x.daily_report || {};
+      ['target_man','breakeven_man','actual_man','store_close_rate','sales_close_rate'].forEach(k => { if (r[k] != null) d[k] = r[k]; });
+      if (r.prospects && r.prospects.length) d.prospects = r.prospects.join('\n');
+      if (r.collect_wait && r.collect_wait.length) d.collect_wait = r.collect_wait.join('\n');
+      if (r.deals && r.deals.length) d.deals = r.deals.map(z => ({staff:z.staff || '', stock_nos:(z.stock_nos || []).join('/')}));
+      if (r.inquiries_today) d.inq_today = Object.assign({}, r.inquiries_today);
+      if (r.inquiries_total) d.inq_total = Object.assign({}, r.inquiries_total);
+      if (r.voices && r.voices.length) d.voices = r.voices.map(v => ({staff:v.staff || '', text:v.text || '', customer:v.customer || ''}));
+      msgs.push('日報');
+    }
+  });
+  return msgs.join('・');
 }
 async function runExtract(){
   const btn = $('#btnExtract'); btn.disabled = true; const done = [];
   for (const q of queue){
     if (q.cls === 'ok') continue;
     q.st = '読み取り中…'; q.cls = ''; renderQueue(); btn.disabled = true;
-    try { const b64 = await imageToBase64(q.file); const x = await apiExtract({image:b64, mime:'image/jpeg'});
-      const m = mergeExtraction(x); q.st = '反映：' + m; q.cls = x.kind === 'unknown' ? 'err' : 'ok'; done.push(m);
+    try {
+      const x = q.pdf ? await apiExtract({pdf: await fileToBase64(q.file)}) : await apiExtract({image: await imageToBase64(q.file), mime:'image/jpeg'});
+      const m = mergeExtraction(x); const ok = kindsOf(x).length > 0;
+      q.st = ok ? '反映：' + m : '帳票を判別できませんでした'; q.cls = ok ? 'ok' : 'err'; if (ok) done.push(m);
     } catch(e){ q.st = 'エラー：' + e.message; q.cls = 'err'; }
     renderQueue();
   }
-  if (done.length){ setDirty(true); renderForm(); toast(done.join('・') + ' を反映しました。内容を確認して保存してください', 4500); }
+  if (done.length){ setDirty(true); renderForm(); toast(done.join('／') + ' を反映しました。内容を確認して保存してください', 4500); }
 }
 async function runExtractText(){
   const t = $('#pasteText').value.trim(); if (!t){ toast('テキストを貼り付けてください'); return; }
@@ -1007,7 +1027,7 @@ $('#fileIn').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
 ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
-document.addEventListener('paste', e => { if (!document.querySelector('#tab-input.on')) return; const fs = [...(e.clipboardData || {}).files || []].filter(f => f.type.startsWith('image/')); if (fs.length){ e.preventDefault(); addFiles(fs); toast('画像を追加しました'); } });
+document.addEventListener('paste', e => { if (!document.querySelector('#tab-input.on')) return; const fs = [...(e.clipboardData || {}).files || []].filter(f => f.type.startsWith('image/') || isPdf(f)); if (fs.length){ e.preventDefault(); addFiles(fs); toast('画像を追加しました'); } });
 $('#btnExtract').onclick = runExtract;
 $('#btnClearQueue').onclick = () => { queue = []; renderQueue(); };
 $('#btnExtractText').onclick = runExtractText;
