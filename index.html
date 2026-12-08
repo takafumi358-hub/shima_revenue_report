@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>日次売上進捗ダッシュボード</title>
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 <style>
 :root{
   --navy:#1f3a5f; --navy2:#2c4f7c; --bg:#eef2f6; --card:#fff; --line:#dde3ea;
@@ -218,7 +219,7 @@ svg text{font-family:inherit;font-weight:700}
   <button id="btnReload">更新</button>
 </header>
 <div class="demo-banner" id="demoBanner" style="display:none">
-  デモモード：GAS未接続のため、スプレッドシートには保存されず、この端末のブラウザ内にだけ保存されます（画像の読み取りもGAS接続後に使えます）。
+  デモモード：GAS未接続のため、スプレッドシートには保存されず、この端末のブラウザ内にだけ保存されます。
   <button class="btn small" id="btnSample">サンプル日報を読み込む</button>
 </div>
 <nav class="tabs">
@@ -250,13 +251,14 @@ svg text{font-family:inherit;font-weight:700}
     <div class="form-sec">
       <h3>① 画像・テキストから取り込む</h3>
       <div class="drop" id="drop">
-        販売明細・社員別進捗の<b>PDF</b>や、Excelのキャプチャ・日報の画像を<br>ここにドロップ／タップして選択／Ctrl+Vで貼り付け
-        <input type="file" id="fileIn" accept="application/pdf,.pdf,image/*" multiple hidden>
+        販売明細・社員別進捗の<b>PDF</b>をここにドロップ／タップして選択<br><span class="muted">ExcelからPDF保存したものを読み取ります（スキャンしたPDF・画像は不可）</span>
+        <input type="file" id="fileIn" accept="application/pdf,.pdf" multiple hidden>
       </div>
       <div class="queue" id="queue"></div>
       <div class="row" style="margin-top:10px">
         <button class="btn primary" id="btnExtract" disabled>読み取って反映</button>
         <button class="btn" id="btnClearQueue">ファイルをクリア</button>
+        <button class="btn small" id="btnDump" style="display:none">解析テキストをコピー</button>
       </div>
       <details style="margin-top:12px">
         <summary class="sub" style="cursor:pointer">LINEの日報テキストを貼り付けて取り込む</summary>
@@ -427,12 +429,6 @@ async function apiDelete(id){
   if (DEMO){ const list = (await apiList()).filter(x => x.id !== id); localStorage.setItem(LS_KEY, JSON.stringify(list)); return {ok:true}; }
   return apiPost({action:'delete', id});
 }
-async function apiExtract(payload){
-  if (DEMO) throw new Error('デモモードでは読み取りできません。GASを設定して GAS_API_URL を入れてください');
-  const j = await apiPost(Object.assign({action:'extract'}, payload));
-  if (!j.ok) throw new Error(j.error || '読み取りに失敗しました'); return j.data;
-}
-
 /* ---------- 状態 ---------- */
 let reports = [];
 let draft = normReport(emptyReport());
@@ -816,7 +812,8 @@ async function del(){
 /* ---------- 画像・テキストの取り込み ---------- */
 let queue = [];
 function addFiles(files){
-  [...files].filter(f => f.type.startsWith('image/') || isPdf(f)).forEach(f => {
+  const imgs = [...files].filter(f => f.type.startsWith('image/')); if (imgs.length) toast('画像は自動読み取りに対応していません。PDFを使ってください', 4000);
+  [...files].filter(f => isPdf(f)).forEach(f => {
     if (isPdf(f) && f.size > 20 * 1024 * 1024){ toast(f.name + ' は20MBを超えるため読み取れません'); return; }
     queue.push({file:f, pdf:isPdf(f), url:isPdf(f) ? '' : URL.createObjectURL(f), st:'待機中', cls:''});
   });
@@ -827,20 +824,251 @@ function renderQueue(){
   $('#btnExtract').disabled = !queue.some(q => q.cls !== 'ok');
 }
 const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
-function fileToBase64(file){
-  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(new Error('ファイルを読み込めません')); r.readAsDataURL(file); });
-}
-function imageToBase64(file){
-  return new Promise((res, rej) => {
-    const img = new Image();
-    img.onload = () => { const max = 2400; const s = Math.min(1, max / Math.max(img.width, img.height));
-      const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
-      res(c.toDataURL('image/jpeg', 0.92).split(',')[1]); };
-    img.onerror = () => rej(new Error('画像を読み込めません')); img.src = URL.createObjectURL(file);
-  });
-}
 const KIND_LABEL = {sales_detail:'販売明細', staff_progress:'社員別進捗', daily_report:'日報', unknown:'判別不可'};
+/* ============================================================
+   無料の読み取り：PDF（pdf.js）・日報テキスト（ブラウザ内で解析）
+   ============================================================ */
+if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+const NUM_RE = /^[-−▲△]?[\d,，]+(\.\d+)?[%％]?$/;
+const isNumTok = s => NUM_RE.test(String(s).replace(/\s/g, ''));
+const toNum = s => { let t = String(s).replace(/[,，\s%％]/g, ''); let neg = false; if (/^[-−▲△]/.test(t)){ neg = true; t = t.slice(1); } const n = Number(t); return isFinite(n) ? (neg ? -n : n) : null; };
+const RADICALS = {'⻑':'長','⻄':'西','⻘':'青','⻤':'鬼','⻭':'歯','⻝':'食','⻩':'黄','⻨':'麦','⻁':'虎','⻲':'亀','⻆':'角','⻑':'長','⻫':'斉','⻯':'竜','⻖':'阝','⺠':'民','⺟':'母','⺩':'王','⻌':'辶'};
+const normText = s => String(s).normalize('NFKC').replace(/[\u2E80-\u2EFF]/g, c => RADICALS[c] || c);
+const normName = s => String(s || '').replace(/[\s　]+/g, ' ').trim();
+let lastPdfDump = '';
+
+async function readPdfPages(file){
+  if (!window.pdfjsLib) throw new Error('PDF読み取りライブラリを読み込めませんでした（ネット接続を確認）');
+  const pdf = await pdfjsLib.getDocument({data: await file.arrayBuffer()}).promise;
+  const pages = [];
+  for (let p = 1; p <= pdf.numPages; p++){
+    const page = await pdf.getPage(p); const vp = page.getViewport({scale:1});
+    const tc = await page.getTextContent();
+    // 1つの文字片に複数セルの値が入っていることがあるため、空白で分割して位置を按分する
+    const raw = tc.items.filter(it => it.str && it.str.trim()).flatMap(it => {
+      const h = Math.hypot(it.transform[2], it.transform[3]) || it.height || 8;
+      const str = normText(it.str), x0 = it.transform[4], y = vp.height - it.transform[5];
+      const cw = it.width / Math.max(1, str.length);
+      const out = []; const re = /\S+/g; let m;
+      while ((m = re.exec(str))) out.push({s:m[0], x:x0 + m.index * cw, x2:x0 + (m.index + m[0].length) * cw, y, h});
+      return out;
+    });
+    pages.push(buildLines(raw));
+  }
+  return pages;
+}
+/* 文字片を行にまとめ、隣り合う細切れの片を結合する */
+function buildLines(items){
+  items.sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  items.forEach(it => {
+    const ln = lines.find(l => Math.abs(l.y - it.y) < Math.min(l.h, it.h) * 0.45);
+    if (ln){ ln.items.push(it); } else lines.push({y:it.y, h:it.h, items:[it]});
+  });
+  lines.forEach(l => {
+    l.items.sort((a, b) => a.x - b.x);
+    const m = [];
+    l.items.forEach(it => { const p = m[m.length - 1];
+      if (p && it.x - p.x2 < it.h * 0.12 && !(isNumTok(p.s) && isNumTok(it.s) && it.x - p.x2 > 0.5)){ p.s += it.s; p.x2 = it.x2; }
+      else m.push(Object.assign({}, it)); });
+    l.items = m;
+  });
+  lines.sort((a, b) => a.y - b.y);
+  const all = lines.flatMap(l => l.items.map(it => Object.assign(it, {line:l})));
+  return {lines, items:all, text: lines.map(l => l.items.map(i => i.s).join(' ')).join('\n')};
+}
+const median = a => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+
+function parseHeaderInfo(text){
+  const h = {};
+  const pm = text.match(/(\d+)\s*期\s*(\d+)\s*月度/); if (pm){ h.period = pm[1]; h.month = pm[2]; }
+  const sm = text.match(/(\d+\s*[:：]\s*[^\s　]+)/); if (sm) h.store = sm[1].replace(/\s/g, '').replace('：', ':');
+  const dm = text.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/); if (dm) h.report_date = `${dm[1]}-${dm[2].padStart(2,'0')}-${dm[3].padStart(2,'0')}`;
+  return h;
+}
+
+/* ---------- 販売実績明細 ---------- */
+const SALES_COLS = [
+  ['price', t => /販売価格/.test(t)], ['destination', t => /販売先/.test(t)], ['model', t => /販売車/.test(t)],
+  ['campaign_pt', t => /キャンペーン/.test(t)], ['stock_no', t => /在庫番号/.test(t)], ['stock_store', t => /在庫\s*店舗/.test(t)],
+  ['stock_months', t => /在庫\s*期間/.test(t)], ['rank', t => /ランク/.test(t)], ['buyer', t => /仕入者/.test(t)], ['cost', t => /仕入価格/.test(t)],
+  ['valuation_loss', t => /評価損/.test(t)], ['added_value', t => /付加価値/.test(t)], ['expenses', t => /諸経費/.test(t)],
+  ['gross_profit', t => /^粗利/.test(t)], ['sales_rep', t => /^販売$/.test(t)],
+];
+const HEADER_WORDS = new Set(['販売車','在庫番号','在庫番','号','在庫','店舗','ランク','ラン','ク','期間','仕入者','仕入','者','仕入価格','仕入価','格','税抜','評価損','評価','損','付加価値','付加価','付加','価値','値','諸経費','販売価格','販売価','粗利','販売','販売先','先','キャンペーン','キャンペ','ーン','ポイント','No','NO','No.']);
+const SALES_NUM = ['stock_months','cost','valuation_loss','added_value','expenses','price','gross_profit','campaign_pt'];
+function parseSales(pg){
+  const hCands = pg.items.filter(i => /販売車|仕入者|仕入価格|販売価格|在庫番/.test(i.s)).sort((a, b) => a.y - b.y);
+  if (!hCands.length) return null;
+  const hItem = hCands[0], hh = hItem.h;
+  // 見出し帯：見出しの語だけでできた行を上下に連続して集める（折り返した見出しにも対応）
+  const isHeaderLine = l => { const t = l.items.map(i => i.s.replace(/[()（）]/g, '')); const k = t.filter(w => HEADER_WORDS.has(w)).length; return k >= 1 && k / t.length >= 0.5; };
+  let top = pg.lines.indexOf(hItem.line), bot = top;
+  while (top > 0 && isHeaderLine(pg.lines[top - 1])) top--;
+  while (bot < pg.lines.length - 1 && isHeaderLine(pg.lines[bot + 1])) bot++;
+  const band = pg.lines.slice(top, bot + 1).flatMap(l => l.items);
+  const hy = pg.lines[bot].y;
+  const clusters = [];
+  band.slice().sort((a, b) => a.y - b.y).forEach(i => {
+    const cx = (i.x + i.x2) / 2;
+    const c = clusters.find(c => cx > c.x - hh * 0.6 && cx < c.x2 + hh * 0.6 && !(i.y - c.y < hh * 0.3));
+    if (c){ c.t += i.s; c.x = Math.min(c.x, i.x); c.x2 = Math.max(c.x2, i.x2); c.y = i.y; } else clusters.push({t:i.s, x:i.x, x2:i.x2, y:i.y});
+  });
+  const cols = [];
+  clusters.forEach(c => { const t = c.t.replace(/[（(]税抜[)）]/g, '').replace(/\s/g, '');
+    const def = SALES_COLS.find(([k, f]) => f(t) && !cols.some(x => x.k === k)); if (def) cols.push({k:def[0], cx:(c.x + c.x2) / 2}); });
+  if (cols.length < 6) return null;
+  cols.sort((a, b) => a.cx - b.cx);
+  // 数値は右寄せ・中央寄せのどちらでも「右端より左にある見出しのうち一番右」の列、文字は見出しの中心に一番近い列
+  const colOf = it => {
+    const cx = (it.x + it.x2) / 2;
+    const nearest = () => cols.reduce((b, k) => Math.abs(k.cx - cx) < Math.abs(b.cx - cx) ? k : b);
+    if (isNumTok(it.s)){ let c = null; cols.forEach(k => { if (k.cx < it.x2 + 0.5) c = k; });
+      if (c) return c; return /^\d{1,2}$/.test(it.s) ? null : nearest(); } // 左端の1〜2桁は行番号なので捨てる
+    return nearest();
+  };
+  const totalItem = pg.items.find(i => i.y > hy && /^(合計|合\s*計)$/.test(i.s));
+  const bottom = totalItem ? totalItem.y - totalItem.h * 0.6 : Infinity;
+  const body = pg.items.filter(i => i.y > hy + hh * 0.5 && i.y < bottom && !band.includes(i));
+  const stockCol = cols.find(c => c.k === 'stock_no');
+  const anchors = body.filter(i => colOf(i) === stockCol && /^[0-9A-Za-z]{3,7}$/.test(i.s)).sort((a, b) => a.y - b.y);
+  if (!anchors.length) return {rows:[]};
+  const gap = anchors.length > 1 ? median(anchors.slice(1).map((a, i) => a.y - anchors[i].y)) : hh * 3;
+  const rows = anchors.map(a => ({y:a.y, cells:{}}));
+  body.forEach(it => {
+    let best = null, bd = Infinity; rows.forEach(r => { const d = Math.abs(r.y - it.y); if (d < bd){ bd = d; best = r; } });
+    if (!best || bd > gap * 0.6) return;
+    const c = colOf(it); if (!c) return;
+    (best.cells[c.k] = best.cells[c.k] || []).push(it);
+  });
+  const out = rows.map((r, idx) => {
+    const o = {no: idx + 1};
+    cols.forEach(c => { const its = (r.cells[c.k] || []).sort((a, b) => a.y - b.y || a.x - b.x);
+      // 同じ行の片は空白でつなぎ、折り返しで次の行に回った片はそのままつなぐ
+      let t = its.map((i, j) => (j && Math.abs(i.y - its[j-1].y) < i.h * 0.5 ? ' ' : '') + i.s).join('').trim();
+      if (c.k === 'model'){ t = t.replace(/^\d{1,2}\s+/, ''); const m = t.match(/^(.*?)-\s*([0-9A-Za-z]+)$/) || t.match(/^(.*)-\s*([0-9A-Za-z]+)$/);
+        if (m){ o.model = m[1].trim(); o.chassis_no = m[2]; } else o.model = t; return; }
+      if (SALES_NUM.includes(c.k)) o[c.k] = t ? toNum(t.split(' ').pop()) : null;
+      else o[c.k] = normName(t.replace(/\s*[（(]\s*AA\s*[)）]/i, '(AA)'));
+    });
+    return o;
+  });
+  return {rows:out};
+}
+
+/* ---------- 社員別進捗 ---------- */
+const PG_KEYS = ['target','actual','lease','collect_wait','prospect','forecast'];
+function findLabel(pg, re, pick = 'top'){ const c = pg.items.filter(i => re.test(i.s.replace(/[@＠\s]/g, ''))); return pick === 'top' ? c.sort((a, b) => a.y - b.y)[0] : c; }
+function valueBelow(pg, lab){ if (!lab) return null;
+  const c = pg.items.filter(i => isNumTok(i.s) && i.y > lab.y + lab.h * 0.4 && i.y < lab.y + lab.h * 4 && i.x2 > lab.x - lab.h && i.x < lab.x2 + lab.h * 6)
+    .sort((a, b) => (a.y - b.y) || Math.abs(a.x - lab.x) - Math.abs(b.x - lab.x));
+  return c.length ? toNum(c[0].s) : null; }
+function valueRight(pg, lab){ if (!lab) return null;
+  const c = pg.items.filter(i => isNumTok(i.s) && Math.abs(i.y - lab.y) < lab.h * 0.6 && i.x > lab.x2 - 1).sort((a, b) => a.x - b.x);
+  return c.length ? toNum(c[0].s) : null; }
+function parseProgress(pg){
+  const staff = []; let total = null;
+  pg.lines.forEach(l => {
+    const nums = l.items.filter(i => isNumTok(i.s));
+    if (nums.length < 24) return;
+    const firstX = nums[0].x;
+    const nameItems = pg.items.filter(i => !isNumTok(i.s) && i.x2 <= firstX + 1 && Math.abs(i.y - l.y) < l.h * 0.8);
+    const name = normName(nameItems.map(i => i.s).join(' '));
+    if (!name || /修正目標/.test(name)) return;
+    const v = nums.slice(0, 24).map(i => toNum(i.s));
+    const m = off => { const o = {}; PG_KEYS.forEach((k, j) => o[k] = v[off + j]); return o; };
+    const rec = {name, units:m(0), sales:m(8), gp:m(16)};
+    if (/^TOTAL$/i.test(name.replace(/\s/g, '')) || /合計/.test(name)) total = rec; else staff.push(rec);
+  });
+  if (!staff.length && !total) return null;
+  const summary = {
+    units: valueBelow(pg, findLabel(pg, /^販売台数$/)), sales_k: valueBelow(pg, findLabel(pg, /^売上$/)), gp_k: valueBelow(pg, findLabel(pg, /^粗利$/)),
+    gp_rate: valueBelow(pg, findLabel(pg, /^粗利率$/)), per_unit_sales_k: valueBelow(pg, findLabel(pg, /^台当たり売上$/)), per_unit_gp_k: valueBelow(pg, findLabel(pg, /^台当たり粗利$/)),
+  };
+  // 上部サマリーが表の見出しと同じ行に誤って当たった場合は無効にする
+  Object.keys(summary).forEach(k => { if (summary[k] != null && summary[k] < 0) summary[k] = null; });
+  const workdays = {
+    month_days: valueRight(pg, findLabel(pg, /^当月稼働日$/)), remaining_days: valueRight(pg, findLabel(pg, /^残り稼働日$/)),
+    elapsed_days: valueRight(pg, findLabel(pg, /^稼働日$/)), planned_gp_k: valueRight(pg, findLabel(pg, /^予定粗利$/)),
+    daily_gp_target_k: valueRight(pg, findLabel(pg, /^1日あたりの粗利目標$/)),
+  };
+  return {staff, total, summary, workdays};
+}
+
+async function extractPdfLocal(file){
+  const pages = await readPdfPages(file);
+  const allText = pages.map(p => p.text).join('\n');
+  lastPdfDump = pages.map((p, i) => `--- ${i + 1}ページ ---\n${p.text}`).join('\n');
+  if (!allText.replace(/\s/g, '')) throw new Error('文字情報のないPDF（スキャン画像）です。ExcelからPDF保存したものを使ってください');
+  const x = {kinds:[], header:parseHeaderInfo(allText)};
+  pages.forEach(pg => {
+    if (/仕入/.test(pg.text) && /販売価格|販売車/.test(pg.text) && !x.kinds.includes('sales_detail')){
+      const s = parseSales(pg); if (s && s.rows.length){ x.kinds.push('sales_detail'); x.sales_rows = s.rows; }
+    }
+    if (/進捗率/.test(pg.text) && !x.kinds.includes('staff_progress')){
+      const p = parsePdfProgressSafe(pg); if (p){ x.kinds.push('staff_progress'); Object.assign(x, p); }
+    }
+  });
+  if (!x.kinds.length) throw new Error('販売明細・社員別進捗の表が見つかりませんでした（「解析テキスト」を確認してください）');
+  return x;
+}
+function parsePdfProgressSafe(pg){ try { return parseProgress(pg); } catch(e){ console.error(e); return null; } }
+
+/* ---------- LINE日報テキスト ---------- */
+// 「…」→お客様名 の並び。カギ括弧の外にある行は担当者名の見出しとみなす
+function parseVoices(block){
+  const out = []; let i = 0, staff = '';
+  for (;;){
+    const s = block.indexOf('「', i); if (s < 0) break;
+    const between = block.slice(i, s).split('\n').map(x => x.trim()).filter(x => x && !/^[→⇒]/.test(x));
+    if (between.length) staff = between[between.length - 1];
+    const e = block.indexOf('」', s);
+    const text = block.slice(s + 1, e < 0 ? undefined : e).replace(/\n/g, '').trim();
+    let j = e < 0 ? block.length : e + 1;
+    const m = block.slice(j).match(/^\s*[→⇒]\s*([^\n「]*)/);
+    let customer = ''; if (m){ customer = m[1].trim(); j += m[0].length; }
+    out.push({staff, text, customer}); i = j;
+  }
+  return out;
+}
+function parseReportText(text){
+  const lines = text.replace(/\r/g, '').split('\n');
+  const r = {deals:[], voices:[], inquiries_today:{}, inquiries_total:{}, prospects:[], collect_wait:[]};
+  const INQ_MAP = [[/^フリーダイ[ヤア]ル/, 'freedial'], [/^一般固定/, 'landline'], [/^携帯/, 'mobile'], [/^LINE|^ライン/i, 'line_mail'], [/^来店/, 'visit']];
+  const val = s => { const m = String(s).match(/[-−]?[\d,，]+(\.\d+)?/); return m ? toNum(m[0]) : null; };
+  let sec = '', inqTarget = 'today'; const voiceLines = [];
+  for (let raw of lines){
+    const ln = raw.trim(); if (!ln) continue;
+    if (/^[-ー─━=＝]{4,}$/.test(ln)){ sec = ''; continue; }
+    let m;
+    if ((m = ln.match(/^目標\s*[:：]\s*(.+)$/))){ r.target_man = val(m[1]); continue; }
+    if ((m = ln.match(/^損益分岐点\s*[:：]\s*(.+)$/))){ r.breakeven_man = val(m[1]); continue; }
+    if ((m = ln.match(/^実績\s*[:：]\s*(.+)$/))){ r.actual_man = val(m[1]); continue; }
+    if (/^[・･]?\s*見込/.test(ln) && !/見込み?\s*\d/.test(ln)){ sec = 'prospects'; continue; }
+    if (/^[・･]?\s*回収待ち/.test(ln)){ sec = 'collect_wait'; continue; }
+    if (/^[・･]?\s*商談車[輌両]/.test(ln)){ sec = 'deals'; continue; }
+    if (/^[・･]?\s*問い?合わ?せ件数/.test(ln)){ sec = 'inq'; inqTarget = 'today'; continue; }
+    if (/^[●○◆・]?\s*お客様の声/.test(ln)){ sec = 'voices'; continue; }
+    if (sec === 'prospects' || sec === 'collect_wait'){ r[sec].push(ln.replace(/^[・･]\s*/, '')); continue; }
+    if (sec === 'deals'){ m = ln.match(/^(\S+?)[\s　]+(.*)$/) || [null, ln, ''];
+      r.deals.push({staff:m[1], stock_nos: String(m[2] || '').split(/[\/／,、\s]+/).filter(Boolean)}); continue; }
+    if (sec === 'inq'){
+      if (/^累計/.test(ln)){ inqTarget = 'total'; continue; }
+      if (/^問合総数|^問い合わせ総数/.test(ln)){ r.inquiries_total.total = val(ln); continue; }
+      if (/^店舗成約率/.test(ln)){ r.store_close_rate = val(ln); continue; }
+      if (/^営業成約率/.test(ln)){ r.sales_close_rate = val(ln); continue; }
+      const hit = INQ_MAP.find(([re]) => re.test(ln));
+      if (hit){ (inqTarget === 'today' ? r.inquiries_today : r.inquiries_total)[hit[1]] = val(ln.replace(/^LINE[・･]?メール/i, '')); }
+      continue;
+    }
+    if (sec === 'voices'){ voiceLines.push(ln); continue; }
+  }
+  r.voices = parseVoices(voiceLines.join('\n'));
+  const found = r.target_man != null || r.actual_man != null || r.deals.length || r.voices.length || Object.keys(r.inquiries_total).length;
+  if (!found) throw new Error('日報の形式として読み取れる項目がありませんでした');
+  return {kinds:['daily_report'], daily_report:r};
+}
+
 const kindsOf = x => { const k = (x.kinds && x.kinds.length ? x.kinds : [x.kind]).filter(v => v && v !== 'unknown');
   // kinds の書き漏れに備えて、中身がある帳票も拾う
   if (x.sales_rows && x.sales_rows.length && !k.includes('sales_detail')) k.push('sales_detail');
@@ -848,9 +1076,11 @@ const kindsOf = x => { const k = (x.kinds && x.kinds.length ? x.kinds : [x.kind]
   return [...new Set(k)]; };
 function mergeExtraction(x){
   const d = draft, h = x.header || {};
-  if (h.period && !d.period) d.period = String(h.period).replace(/期/g, '');
-  if (h.month && !d.month) d.month = String(h.month).replace(/月度?/g, '');
-  if (h.store && !d.store) d.store = h.store;
+  // 新規の日報ならPDFの見出し（期・月度・店舗・日付）を優先し、既存の日報なら空欄だけ埋める
+  const put = (k, v) => { if (v && (!d.id || !d[k])) d[k] = v; };
+  put('period', h.period && String(h.period).replace(/期/g, ''));
+  put('month', h.month && String(h.month).replace(/月度?/g, ''));
+  put('store', h.store);
   if (h.report_date && !d.id) d.report_date = h.report_date;
   const msgs = [];
   kindsOf(x).forEach(kind => {
@@ -884,18 +1114,20 @@ async function runExtract(){
     if (q.cls === 'ok') continue;
     q.st = '読み取り中…'; q.cls = ''; renderQueue(); btn.disabled = true;
     try {
-      const x = q.pdf ? await apiExtract({pdf: await fileToBase64(q.file)}) : await apiExtract({image: await imageToBase64(q.file), mime:'image/jpeg'});
+      if (!q.pdf) throw new Error('画像は自動読み取りできません（PDFを使ってください）');
+      const x = await extractPdfLocal(q.file);
       const m = mergeExtraction(x); const ok = kindsOf(x).length > 0;
       q.st = ok ? '反映：' + m : '帳票を判別できませんでした'; q.cls = ok ? 'ok' : 'err'; if (ok) done.push(m);
     } catch(e){ q.st = 'エラー：' + e.message; q.cls = 'err'; }
     renderQueue();
   }
+  $('#btnDump').style.display = lastPdfDump ? '' : 'none';
   if (done.length){ setDirty(true); renderForm(); toast(done.join('／') + ' を反映しました。内容を確認して保存してください', 4500); }
 }
 async function runExtractText(){
   const t = $('#pasteText').value.trim(); if (!t){ toast('テキストを貼り付けてください'); return; }
   const b = $('#btnExtractText'); b.disabled = true; b.textContent = '読み取り中…';
-  try { const x = await apiExtract({text:t}); const m = mergeExtraction(x); setDirty(true); renderForm(); toast(m + ' を反映しました'); }
+  try { const x = parseReportText(t); const m = mergeExtraction(x); setDirty(true); renderForm(); toast(m + ' を反映しました'); }
   catch(e){ toast(e.message, 5000); }
   finally { b.disabled = false; b.textContent = 'テキストを読み取って反映'; }
 }
@@ -1027,10 +1259,11 @@ $('#fileIn').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
 ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
-document.addEventListener('paste', e => { if (!document.querySelector('#tab-input.on')) return; const fs = [...(e.clipboardData || {}).files || []].filter(f => f.type.startsWith('image/') || isPdf(f)); if (fs.length){ e.preventDefault(); addFiles(fs); toast('画像を追加しました'); } });
+document.addEventListener('paste', e => { if (!document.querySelector('#tab-input.on')) return; const fs = [...(e.clipboardData || {}).files || []].filter(f => isPdf(f)); if (fs.length){ e.preventDefault(); addFiles(fs); toast('PDFを追加しました'); } });
 $('#btnExtract').onclick = runExtract;
 $('#btnClearQueue').onclick = () => { queue = []; renderQueue(); };
 $('#btnExtractText').onclick = runExtractText;
+$('#btnDump').onclick = async () => { try { await navigator.clipboard.writeText(lastPdfDump); toast('PDFから取り出した文字をコピーしました。うまく読めない時はこれを開発者に送ってください', 4000); } catch(e){ toast('コピーできませんでした'); } };
 window.addEventListener('beforeunload', e => { if (dirty){ e.preventDefault(); e.returnValue = ''; } });
 
 /* ---------- デモ用サンプル（添付キャプチャの内容） ---------- */
