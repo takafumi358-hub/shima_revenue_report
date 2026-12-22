@@ -334,8 +334,8 @@ svg text{font-family:inherit;font-weight:700}
     <h2 id="saTitle">ログイン</h2>
     <p class="sa-sub" id="saSub">商談ボード・日報・車両検索で共通のアカウントです</p>
     <div id="saLoginFields">
-      <label for="saEmail">メールアドレス</label>
-      <input type="email" id="saEmail" autocomplete="username" required>
+      <label for="saEmail">ID</label>
+      <input type="text" id="saEmail" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="例：keita_kusaba" required>
       <label for="saPw">パスワード</label>
       <input type="password" id="saPw" autocomplete="current-password" required>
     </div>
@@ -419,7 +419,7 @@ window.ShimaAuth = (function () {
     btn.disabled = true;
     try {
       if (mode === 'login') {
-        if (!$('saEmail').value.trim() || !$('saPw').value) { err.textContent = 'メールアドレスとパスワードを入力してください'; return; }
+        if (!$('saEmail').value.trim() || !$('saPw').value) { err.textContent = 'IDとパスワードを入力してください'; return; }
         const j = await post({ action: 'login', email: $('saEmail').value.trim(), password: $('saPw').value });
         if (!j.ok) { err.textContent = j.error || 'ログインできませんでした'; return; }
         state = { token: j.data.token, user: j.data.user, pw: $('saPw').value };
