@@ -137,6 +137,8 @@ svg text{font-family:inherit;font-weight:700}
 .list-row:last-child{border-bottom:none}
 .deal-in{grid-template-columns:140px minmax(0,1fr) auto 32px}
 .deal-in .pull{white-space:nowrap}
+.thought-in{grid-template-columns:150px 1fr auto}
+@media(max-width:640px){.thought-in{grid-template-columns:1fr auto}.thought-in textarea{grid-column:1/-1;grid-row:2}}
 .staff-sel{min-width:0;width:100%}
 .ro-val{border:1px solid #e3e8ee;background:#f4f6f9;border-radius:6px;padding:6px 8px;min-height:34px}
 .fixed-box{background:#f4f7fb;border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:10px}
@@ -572,7 +574,7 @@ function emptyReport(){
   return { id:'', report_date:isoDate(new Date()), store:(canAdmin() ? (loadUI().lastStore || storeFromAccount()) : (storeFromAccount() || loadUI().lastStore || '')), period:'', month:String(new Date().getMonth()+1), reporter:'',
     target_man:null, breakeven_man:null, actual_man:null, prospects:'', collect_wait:'',
     deals:[{staff:'', stock_nos:''}], inq_today:{}, inq_total:{}, store_close_rate:null, sales_close_rate:null,
-    voices:[], summary:{}, staff:[], total:null, workdays:{month_days:null, elapsed_days:null, remaining_days:null},
+    voices:[], thoughts:[], summary:{}, staff:[], total:null, workdays:{month_days:null, elapsed_days:null, remaining_days:null},
     sales_rows:[], other_rows:[], note:'', updated_at:'' };
 }
 function normMetric(m){ const o = emptyMetric(); if (m) Object.keys(o).forEach(k => o[k] = num(m[k])); return o; }
@@ -583,6 +585,7 @@ function normReport(r){
   o.workdays = Object.assign({month_days:null, elapsed_days:null, remaining_days:null}, o.workdays || {});
   o.deals = (o.deals || []).map(d => ({staff:d.staff || '', stock_nos: Array.isArray(d.stock_nos) ? d.stock_nos.join('/') : (d.stock_nos || '')}));
   o.voices = (o.voices || []).map(v => ({staff:v.staff || '', text:v.text || '', customer:v.customer || ''}));
+  o.thoughts = (o.thoughts || []).map(v => ({staff:v.staff || '', text:v.text || ''}));
   o.sales_rows = o.sales_rows || []; o.other_rows = o.other_rows || [];
   o.inq_today = o.inq_today || {}; o.inq_total = o.inq_total || {};
   return o;
@@ -707,10 +710,11 @@ function staffCandidates(d){
   const fromShodan = shodanDeals.filter(x => x.store && d.store && d.store.indexOf(x.store) >= 0).map(x => x.rep);
   return [...new Set([...members, ...fromShodan, ...d.deals.map(x => x.staff)].filter(Boolean))];
 }
-function staffSelect(i, val, cands){
+function staffSelect(i, val, cands, list = 'deals'){
+  if (val && list !== 'deals' && !cands.includes(val)) cands = cands.concat(val);
   const others = shodanReps().filter(r => !cands.includes(r)).sort((a, b) => a.localeCompare(b, 'ja'));
   const o = n => `<option value="${esc(n)}" ${n === val ? 'selected' : ''}>${esc(n)}</option>`;
-  return `<select data-k="deals.${i}.staff" class="staff-sel"><option value="">担当者を選ぶ</option>${cands.map(o).join('')}`
+  return `<select data-k="${list}.${i}.staff" class="staff-sel"><option value="">担当者を選ぶ</option>${cands.map(o).join('')}`
     + (others.length ? `<optgroup label="ほかの担当者（商談ボード）">${others.map(o).join('')}</optgroup>` : '')
     + `<option value="__other">一覧にない人を入力…</option></select>`;
 }
@@ -822,7 +826,8 @@ function renderDash(){
       <div class="card"><h3>商談中の車輌</h3>${dealsHTML(r)}${pipeHTML(r)}</div>
     </div>
     <div class="card" style="margin-top:14px"><h3>販売実績明細</h3>${salesHTML(r)}</div>
-    <div class="card" style="margin-top:14px"><h3>お客様の声</h3>${voicesHTML(r)}</div>`;
+    <div class="card" style="margin-top:14px"><h3>お客様の声</h3>${voicesHTML(r)}</div>
+    ${(r.thoughts || []).some(v => v.text) ? `<div class="card" style="margin-top:14px"><h3>自分の考え</h3>${thoughtsHTML(r)}</div>` : ''}`;
 }
 const statusIcon = s => ({good:'✔', warn:'▲', bad:'✖', none:'－'}[s] || '');
 
@@ -970,6 +975,10 @@ function salesHTML(r, compact = false){
     <tfoot><tr><td>合計 ${rows.length}台</td>${compact ? '' : '<td class="hide-sp"></td>'}<td class="n">${fmtMan(tp / 1000)}</td><td class="n"><b>${fmtMan(tg / 1000)}</b><div class="muted">${fmtPct(pct(tg, tp))}</div></td><td><span class="muted">台当たり ${fmtMan(tg / 1000 / rows.length)}</span></td></tr></tfoot></table>` + otherHTML(r, compact);
 }
 
+/* 自分の考え（担当営業ごとの自由記入） */
+function thoughtsHTML(r){
+  return (r.thoughts || []).filter(v => v.text).map(v => `<div class="voice" style="white-space:pre-wrap">${esc(v.text)}${v.staff ? `<div class="who">担当：${esc(v.staff)}</div>` : ''}</div>`).join('');
+}
 function voicesHTML(r){
   const vs = (r.voices || []).filter(v => v.text);
   if (!vs.length) return '<div class="empty">登録がありません</div>';
@@ -1017,12 +1026,15 @@ const inp = (k, val, o = {}) => `<input type="${o.type || 'text'}" data-k="${k}"
 const fld = (label, k, val, o = {}) => `<div class="f ${o.n ? 'n' : ''}"><label>${label}</label>${o.unit ? `<div class="unit-in">${inp(k, val, o)}<span>${o.unit}</span></div>` : inp(k, val, o)}</div>`;
 const staffNames = () => [...new Set([...draft.staff.map(s => s.name), ...draft.deals.map(d => d.staff), ...reports.flatMap(r => r.staff.map(s => s.name)), ...shodanReps()].filter(Boolean))];
 
+/* ログインした本人の営業担当名（アカウントの「営業担当」。未設定なら空） */
+const myRep = () => (window.ShimaAuth && ShimaAuth.user() && ShimaAuth.user().rep) || '';
 const roFld = (label, val) => `<div class="f"><label>${label}</label><div class="ro-val">${esc(val || '—')}</div></div>`;
 function renderForm(){
   const d = draft;
   const admin = canAdmin();
   const st = getSetting(d.store, d.period, d.month);
   const fixed = !admin && !!st;     // 一般の人は、店舗設定がある項目を入力しない
+  if (!d.thoughts.length) d.thoughts.push({staff:myRep(), text:''});   // 押さなくても書けるよう、1件分は最初から出す
   const names = staffNames();
   const cands = staffCandidates(d);
   const storeList = [...new Set([...stores(), '62:大阪-店舗型'])];
@@ -1077,7 +1089,11 @@ function renderForm(){
     ${d.voices.length ? d.voices.map((v, i) => `<div class="list-row voice-in">${inp(`voices.${i}.staff`, v.staff, {list:'dlStaff', ph:'担当者'})}<textarea data-k="voices.${i}.text" rows="3" placeholder="お客様の声">${esc(v.text)}</textarea>${inp(`voices.${i}.customer`, v.customer, {ph:'お客様名（→の後）'})}<button class="x" data-act="delVoice" data-i="${i}">×</button></div>`).join('') : '<div class="empty">まだありません</div>'}
   </div>
 
-  <div class="form-sec"><h3>⑦ 社員別進捗 <span class="muted">（千円）</span> <button class="btn small" data-act="addStaff">＋ 社員を追加</button> <button class="btn small" data-act="recalcTotal">TOTALを営業別から再計算</button></h3>
+  <div class="form-sec"><h3>⑦ 自分の考え <button class="btn small" data-act="addThought">＋ 追加</button></h3>
+    ${d.thoughts.map((v, i) => `<div class="list-row thought-in">${staffSelect(i, v.staff, cands, 'thoughts')}<textarea data-k="thoughts.${i}.text" rows="3" placeholder="気づき・次の打ち手など、自由に記入（2〜3行）">${esc(v.text)}</textarea><button class="x" data-act="delThought" data-i="${i}">×</button></div>`).join('')}
+  </div>
+
+  <div class="form-sec"><h3>⑧ 社員別進捗 <span class="muted">（千円）</span> <button class="btn small" data-act="addStaff">＋ 社員を追加</button> <button class="btn small" data-act="recalcTotal">TOTALを営業別から再計算</button></h3>
     ${d.staff.length ? '' : '<div class="empty">Excelの進捗表キャプチャを取り込むと自動で入ります</div>'}
     ${d.staff.map((s, i) => pgCard(`staff.${i}`, s, i)).join('')}
     ${d.total ? pgCard('total', d.total, -1) : ''}
@@ -1089,7 +1105,7 @@ function renderForm(){
     </div>
   </div>
 
-  <div class="form-sec"><h3>⑧ 販売実績明細 <button class="btn small" data-act="addSale">＋ 行を追加</button></h3>
+  <div class="form-sec"><h3>⑨ 販売実績明細 <button class="btn small" data-act="addSale">＋ 行を追加</button></h3>
     ${d.sales_rows.length ? '' : '<div class="empty">Excelの販売明細キャプチャを取り込むと自動で入ります</div>'}
     ${d.sales_rows.map((s, i) => `<div class="sr-card"><div class="row" style="margin-bottom:4px"><b>${i + 1}</b><span class="stock">${esc(s.stock_no || '')}</span><span class="grow"></span><button class="x" data-act="delSale" data-i="${i}">×</button></div><div class="sr-grid">
       ${fld('在庫番号', `sales_rows.${i}.stock_no`, s.stock_no)}${fld('型式', `sales_rows.${i}.model`, s.model)}${fld('車台番号', `sales_rows.${i}.chassis_no`, s.chassis_no)}
@@ -1101,7 +1117,7 @@ function renderForm(){
     </div></div>`).join('')}
   </div>
 
-  <div class="form-sec"><h3>⑨ その他売上 <span class="muted">（陸送費・架装費など）</span> <button class="btn small" data-act="addOther">＋ 行を追加</button></h3>
+  <div class="form-sec"><h3>⑩ その他売上 <span class="muted">（陸送費・架装費など）</span> <button class="btn small" data-act="addOther">＋ 行を追加</button></h3>
     ${d.other_rows.length ? '' : '<div class="empty">「その他」の帳票（内容・担当者の列がある表）を取り込むと自動で入ります</div>'}
     ${d.other_rows.map((s, i) => `<div class="sr-card"><div class="row" style="margin-bottom:4px"><b>${i + 1}</b><span class="grow"></span><button class="x" data-act="delOther" data-i="${i}">×</button></div><div class="sr-grid">
       ${fld('販売車', `other_rows.${i}.model`, s.model)}${fld('内容', `other_rows.${i}.content`, s.content)}${fld('仕入価格(円)', `other_rows.${i}.cost`, s.cost, {n:1})}
@@ -1199,6 +1215,7 @@ document.addEventListener('click', e => {
       if (d.deals.some(x => x.stock_nos) && !confirm('今入っている在庫番号を、商談ボードの最新の内容に置き換えますか？')) throw 'skip';
       pullAllDeals(false); },
     clearInqTotal: () => { d.inq_total = {}; },
+    addThought: () => d.thoughts.push({staff:'', text:''}), delThought: () => d.thoughts.splice(i, 1),
     addVoice: () => d.voices.push({staff:'', text:'', customer:''}), delVoice: () => d.voices.splice(i, 1),
     addStaff: () => d.staff.push(emptyStaff()), delStaff: () => { if (confirm('この社員の進捗を削除しますか？')) d.staff.splice(i, 1); },
     recalcTotal: () => { d.total = sumStaff(d.staff); toast('営業別の合計でTOTALを更新しました'); },
@@ -1211,6 +1228,8 @@ document.addEventListener('click', e => {
 /* 担当者を選んだら商談ボードから在庫番号を取り込む */
 document.addEventListener('change', e => {
   const t = e.target; if (!t.dataset || !t.closest('#formBody')) return;
+  const th = /^thoughts\.(\d+)\.staff$/.exec(t.dataset.k || '');
+  if (th && t.value === '__other'){ draft.thoughts[Number(th[1])].staff = (prompt('担当営業名を入力してください') || '').trim(); setDirty(true); renderForm(); return; }
   const m = /^deals\.(\d+)\.staff$/.exec(t.dataset.k || ''); if (!m) return;
   const i = Number(m[1]);
   if (t.value === '__other'){
@@ -1225,7 +1244,7 @@ document.addEventListener('change', e => {
 async function save(force){
   const d = clone(draft);
   if (!d.report_date || !d.store){ toast('報告日と店舗を入力してください'); return; }
-  d.deals = d.deals.filter(x => x.staff || x.stock_nos); d.voices = d.voices.filter(x => x.text);
+  d.deals = d.deals.filter(x => x.staff || x.stock_nos); d.voices = d.voices.filter(x => x.text); d.thoughts = d.thoughts.filter(x => x.text.trim());
   d.staff = d.staff.filter(s => s.name);
   // 累計の空欄は「前回の累計＋当日」で埋める
   const auto = autoInqTotal(d).vals;
@@ -1481,7 +1500,7 @@ function parseVoices(block){
 }
 function parseReportText(text){
   const lines = text.replace(/\r/g, '').split('\n');
-  const r = {deals:[], voices:[], inquiries_today:{}, inquiries_total:{}, prospects:[], collect_wait:[]};
+  const r = {deals:[], voices:[], thoughts:[], inquiries_today:{}, inquiries_total:{}, prospects:[], collect_wait:[]};
   const INQ_MAP = [[/^フリーダイ[ヤア]ル/, 'freedial'], [/^一般固定/, 'landline'], [/^携帯/, 'mobile'], [/^LINE|^ライン/i, 'line_mail'], [/^来店/, 'visit']];
   const val = s => { const m = String(s).match(/[-−]?[\d,，]+(\.\d+)?/); return m ? toNum(m[0]) : null; };
   let sec = '', inqTarget = 'today'; const voiceLines = [];
@@ -1509,10 +1528,13 @@ function parseReportText(text){
       if (hit){ (inqTarget === 'today' ? r.inquiries_today : r.inquiries_total)[hit[1]] = val(ln.replace(/^LINE[・･]?メール/i, '')); }
       continue;
     }
+    if (/^[●○◆・]?\s*自分の考え/.test(ln)){ sec = 'thoughts'; continue; }
+    if (sec === 'thoughts'){ const h = ln.match(/^【(.+)】$/); if (h || !r.thoughts.length) r.thoughts.push({staff:h ? h[1] : '', text:''});
+      if (!h){ const c = r.thoughts[r.thoughts.length - 1]; c.text += (c.text ? '\n' : '') + ln; } continue; }
     if (sec === 'voices'){ voiceLines.push(ln); continue; }
   }
   r.voices = parseVoices(voiceLines.join('\n'));
-  const found = r.target_man != null || r.actual_man != null || r.deals.length || r.voices.length || Object.keys(r.inquiries_total).length;
+  const found = r.target_man != null || r.actual_man != null || r.deals.length || r.voices.length || r.thoughts.length || Object.keys(r.inquiries_total).length;
   if (!found) throw new Error('日報の形式として読み取れる項目がありませんでした');
   return {kinds:['daily_report'], daily_report:r};
 }
@@ -1554,6 +1576,7 @@ function mergeExtraction(x){
       if (r.deals && r.deals.length) d.deals = r.deals.map(z => ({staff:z.staff || '', stock_nos:(z.stock_nos || []).join('/')}));
       if (r.inquiries_today) d.inq_today = Object.assign({}, r.inquiries_today);
       if (r.inquiries_total) d.inq_total = Object.assign({}, r.inquiries_total);
+      if (r.thoughts && r.thoughts.length) d.thoughts = r.thoughts.filter(v => v.text);
       if (r.voices && r.voices.length) d.voices = r.voices.map(v => ({staff:v.staff || '', text:v.text || '', customer:v.customer || ''}));
       msgs.push('日報');
     }
@@ -1621,6 +1644,8 @@ function buildLineText(r, withSummary){
   L.push(sep); L.push('●お客様の声');
   let lastStaff = null;
   (r.voices || []).filter(v => v.text).forEach(v => { if (v.staff && v.staff !== lastStaff) L.push(v.staff); lastStaff = v.staff || lastStaff; L.push(`「${v.text}」`); if (v.customer) L.push('→' + v.customer); });
+  const th = (r.thoughts || []).filter(v => v.text);
+  if (th.length){ L.push(sep); L.push('●自分の考え'); th.forEach(v => { if (v.staff) L.push(`【${v.staff}】`); L.push(v.text.trim()); }); }
   return L.join('\n');
 }
 
