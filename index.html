@@ -137,6 +137,11 @@ svg text{font-family:inherit;font-weight:700}
 .list-row:last-child{border-bottom:none}
 .deal-in{grid-template-columns:140px minmax(0,1fr) auto 32px}
 .deal-in .pull{white-space:nowrap}
+.staff-sel{min-width:0;width:100%}
+.ro-val{border:1px solid #e3e8ee;background:#f4f6f9;border-radius:6px;padding:6px 8px;min-height:34px}
+.fixed-box{background:#f4f7fb;border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:10px}
+.fixed-vals{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:2px;font-size:15px}
+.warn-line{color:var(--warn);margin-top:8px}
 .deal-hint{margin:-4px 0 8px;font-size:12px}
 #saMount .sa-user{color:#fff}
 .voice-in{grid-template-columns:120px minmax(0,1fr) 200px 32px}
@@ -231,6 +236,7 @@ svg text{font-family:inherit;font-weight:700}
   <button data-tab="dash" class="on">ダッシュボード</button>
   <button data-tab="input">日報入力</button>
   <button data-tab="line">LINE報告</button>
+  <button data-tab="stores" id="tabStoresBtn" style="display:none">店舗設定</button>
 </nav>
 <main>
   <!-- ===== ダッシュボード ===== -->
@@ -273,6 +279,28 @@ svg text{font-family:inherit;font-weight:700}
     </div>
 
     <div id="formBody"></div>
+  </section>
+
+  <!-- ===== 店舗設定 ===== -->
+  <section class="tab" id="tab-stores">
+    <p class="sub" style="margin-top:0">粗利目標・損益分岐点など、日々変わらない値を<b>店舗×月度</b>ごとに登録します（管理者だけに表示）。店舗の担当者は日報でこれらを入力せず、ここの値が自動で使われます。</p>
+    <div class="grid g2">
+      <div class="card">
+        <h3 id="stFormTitle">設定を登録</h3>
+        <div class="f-grid" id="stForm"></div>
+        <div class="f" style="margin-top:10px"><label>営業メンバー（1行に1人。商談ボードの営業担当名で入力。新規日報の「商談車輌」に並び、商談中の在庫番号を自動で取り込みます）</label><textarea id="stMembers" rows="5" placeholder="村上&#10;加藤快&#10;鈴木&#10;斎藤&#10;石川"></textarea><div class="check-line" id="stMemberHelp"></div></div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn primary" id="btnStSave">この内容で保存</button>
+          <button class="btn" id="btnStNew">クリア</button>
+          <span class="grow"></span>
+          <button class="btn danger" id="btnStDel" style="display:none">削除</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>登録済みの設定</h3>
+        <div id="stList"></div>
+      </div>
+    </div>
   </section>
 
   <!-- ===== LINE報告 ===== -->
@@ -536,11 +564,12 @@ const emptyStaff = (name = '') => ({name, units:emptyMetric(), sales:emptyMetric
 /** アカウントの所属店舗（例：大阪）から日報の店舗名（例：62:大阪-店舗型）を推定する */
 function storeFromAccount(){
   const u = window.ShimaAuth && ShimaAuth.user(); if (!u || !u.store) return '';
-  const hit = (typeof reports !== 'undefined' ? [...new Set(reports.map(r => r.store))] : []).find(s => s.indexOf(u.store) >= 0);
+  const names = [...new Set([...(typeof storeSettings !== 'undefined' ? storeSettings.map(x => x.store) : []), ...(typeof reports !== 'undefined' ? reports.map(r => r.store) : [])])];
+  const hit = names.find(s => s && s.indexOf(u.store) >= 0);
   return hit || '';
 }
 function emptyReport(){
-  return { id:'', report_date:isoDate(new Date()), store:loadUI().lastStore || storeFromAccount(), period:'', month:String(new Date().getMonth()+1), reporter:'',
+  return { id:'', report_date:isoDate(new Date()), store:(canAdmin() ? (loadUI().lastStore || storeFromAccount()) : (storeFromAccount() || loadUI().lastStore || '')), period:'', month:String(new Date().getMonth()+1), reporter:'',
     target_man:null, breakeven_man:null, actual_man:null, prospects:'', collect_wait:'',
     deals:[{staff:'', stock_nos:''}], inq_today:{}, inq_total:{}, store_close_rate:null, sales_close_rate:null,
     voices:[], summary:{}, staff:[], total:null, workdays:{month_days:null, elapsed_days:null, remaining_days:null},
@@ -570,16 +599,17 @@ function calc(r){
   const tot = (r.total && (hasVal(r.total.gp) || hasVal(r.total.sales))) ? r.total : sumStaff(r.staff);
   const g = tot ? tot.gp : {}, s = tot ? tot.sales : {}, u = tot ? tot.units : {};
   const sm = r.summary || {};
-  const gpT = first(g.target, r.target_man != null ? r.target_man * 10 : null);
+  const cfg = getSetting(r.store, r.period, r.month) || {};
+  const gpT = first(g.target, r.target_man != null ? r.target_man * 10 : null, cfg.gp_target_man != null ? cfg.gp_target_man * 10 : null);
   const gpA = first(g.actual, sm.gp_k, r.actual_man != null ? r.actual_man * 10 : null);
-  const be = r.breakeven_man != null ? r.breakeven_man * 10 : null;
+  const be = first(r.breakeven_man != null ? r.breakeven_man * 10 : null, cfg.breakeven_man != null ? cfg.breakeven_man * 10 : null);
   const gpF = first(g.forecast, gpA != null && (g.prospect != null || g.collect_wait != null) ? gpA + (g.prospect || 0) + (g.collect_wait || 0) : null);
-  const salesT = first(s.target), salesA = first(s.actual, sm.sales_k);
+  const salesT = first(s.target, cfg.sales_target_man != null ? cfg.sales_target_man * 10 : null), salesA = first(s.actual, sm.sales_k);
   const salesF = first(s.forecast);
-  const unitsT = first(u.target), unitsA = first(u.actual, sm.units, r.sales_rows && r.sales_rows.length ? r.sales_rows.length : null);
+  const unitsT = first(u.target, cfg.units_target), unitsA = first(u.actual, sm.units, r.sales_rows && r.sales_rows.length ? r.sales_rows.length : null);
   const unitsF = first(u.forecast);
   const w = r.workdays || {};
-  const md = first(w.month_days), el = first(w.elapsed_days);
+  const md = first(w.month_days, cfg.month_days), el = first(w.elapsed_days);
   const rem = first(w.remaining_days, md != null && el != null ? md - el : null);
   const plan = first(w.planned_gp_k, gpT != null && md && el != null ? gpT * el / md : null);
   const pace = gpA != null && md && el ? gpA / el * md : null;
@@ -657,6 +687,32 @@ function pullDeal(i, ask){
   toast(`商談ボードから ${r.rep} さんの ${r.nos.length}台を取り込みました`);
   return true;
 }
+/** 全員分を商談ボードから取り込む（上書き）。quiet=true ならトーストを出さない */
+function pullAllDeals(quiet){
+  let people = 0, total = 0; const miss = [];
+  draft.deals.forEach(row => {
+    if (!row.staff) return;
+    const r = stockNosFor(row.staff);
+    if (!r.rep){ miss.push(row.staff); return; }
+    row.stock_nos = r.nos.join('/'); people++; total += r.nos.length;
+  });
+  if (!quiet) toast(`商談ボードから ${people}人・${total}台を取り込みました` + (miss.length ? `（${miss.join('・')} は商談ボードの担当者と一致しません）` : ''), 4500);
+  return {people, total, miss};
+}
+/** 担当者の選択肢：店舗設定の営業メンバー → 商談ボードでこの店舗の商談を持つ担当者 → 入力済みの担当者 */
+function staffCandidates(d){
+  const st = getSetting(d.store, d.period, d.month);
+  const members = (st && st.members) || [];
+  const fromShodan = shodanDeals.filter(x => x.store && d.store && d.store.indexOf(x.store) >= 0).map(x => x.rep);
+  return [...new Set([...members, ...fromShodan, ...d.deals.map(x => x.staff)].filter(Boolean))];
+}
+function staffSelect(i, val, cands){
+  const others = shodanReps().filter(r => !cands.includes(r)).sort((a, b) => a.localeCompare(b, 'ja'));
+  const o = n => `<option value="${esc(n)}" ${n === val ? 'selected' : ''}>${esc(n)}</option>`;
+  return `<select data-k="deals.${i}.staff" class="staff-sel"><option value="">担当者を選ぶ</option>${cands.map(o).join('')}`
+    + (others.length ? `<optgroup label="ほかの担当者（商談ボード）">${others.map(o).join('')}</optgroup>` : '')
+    + `<option value="__other">一覧にない人を入力…</option></select>`;
+}
 async function apiSave(rep, base, force){
   if (DEMO){
     const list = await apiList(); rep.id = rep.report_date + '_' + rep.store; rep.updated_at = new Date().toISOString();
@@ -669,6 +725,43 @@ async function apiDelete(id){
   if (DEMO){ const list = (await apiList()).filter(x => x.id !== id); localStorage.setItem(LS_KEY, JSON.stringify(list)); return {ok:true}; }
   return apiPost({action:'delete', id});
 }
+/* ---------- 店舗設定（目標・損益分岐点など日々変わらない値。店舗×月度） ---------- */
+const LS_STORE = 'daily_sales_store_settings_v1';
+const stKey = (store, period, month) => [store, period || '', month || ''].join('|');
+const canAdmin = () => DEMO || (window.ShimaAuth && ShimaAuth.isAdmin());
+async function apiListStores(){
+  if (DEMO){ try { return JSON.parse(localStorage.getItem(LS_STORE) || '[]'); } catch(e){ return []; } }
+  try { const res = await fetch(GAS_API_URL + '?type=stores&token=' + encodeURIComponent(ShimaAuth.token())); const j = await res.json(); authGuard(j); return j.ok ? (j.data || []) : []; }
+  catch(e){ if (e.auth) throw e; console.warn('店舗設定の読み込みに失敗', e); return []; }
+}
+async function apiSaveStore(st){
+  st.key = stKey(st.store, st.period, st.month);
+  if (DEMO){ const list = await apiListStores(); st.updated_at = new Date().toISOString(); const i = list.findIndex(x => x.key === st.key); if (i >= 0) list[i] = st; else list.push(st); localStorage.setItem(LS_STORE, JSON.stringify(list)); return {ok:true}; }
+  return apiPost({action:'saveStore', setting:st});
+}
+async function apiDeleteStore(key){
+  if (DEMO){ localStorage.setItem(LS_STORE, JSON.stringify((await apiListStores()).filter(x => x.key !== key))); return {ok:true}; }
+  return apiPost({action:'deleteStore', key});
+}
+let storeSettings = [];
+const monthOrder = st => (Number(st.period) || 0) * 100 + (Number(st.month) || 0);
+/** 店舗・期・月度に合う設定。完全一致がなければ、その店舗で直前の月度の設定を使う */
+function getSetting(store, period, month){
+  if (!store) return null;
+  const list = storeSettings.filter(x => x.store === store);
+  if (!list.length) return null;
+  const exact = list.find(x => String(x.period || '') === String(period || '') && String(x.month || '') === String(month || ''));
+  if (exact) return Object.assign({exact:true}, exact);
+  const target = (Number(period) || 0) * 100 + (Number(month) || 0);
+  const sorted = list.slice().sort((a, b) => monthOrder(b) - monthOrder(a));
+  const prior = sorted.find(x => monthOrder(x) <= target) || sorted[0];
+  return Object.assign({exact:false}, prior);
+}
+/** その店舗のいちばん新しい月度の設定（新規日報の期・月度の初期値に使う） */
+function latestSetting(store){
+  return storeSettings.filter(x => x.store === store).sort((a, b) => monthOrder(b) - monthOrder(a))[0] || null;
+}
+
 /* ---------- 状態 ---------- */
 let reports = [];
 let draft = normReport(emptyReport());
@@ -679,11 +772,13 @@ async function reload(){
   $('#syncStatus').textContent = '読み込み中…';
   try {
     const sd = loadShodanDeals();
+    const ss = apiListStores().then(x => { storeSettings = x; });
     reports = (await apiList()).map(normReport).sort((a, b) => a.report_date < b.report_date ? 1 : a.report_date > b.report_date ? -1 : 0);
     $('#syncStatus').textContent = (DEMO ? 'デモ' : '同期') + ' ' + new Date().toLocaleTimeString('ja-JP', {hour:'2-digit', minute:'2-digit'}) + ' ／ 日報 ' + reports.length + '件';
-    await sd;
+    await sd; await ss;
   } catch(e){ if (e.auth){ $('#syncStatus').textContent = 'ログインしてください'; return; } $('#syncStatus').textContent = '読み込み失敗'; toast('読み込みに失敗しました：' + e.message, 5000); }
-  fillSelectors(); renderDash(); renderLoadSelect(); renderLine();
+  $('#tabStoresBtn').style.display = canAdmin() ? '' : 'none';
+  fillSelectors(); renderDash(); renderLoadSelect(); renderLine(); renderStoreList();
   if (document.querySelector('#tab-input.on')) renderForm();
 }
 const stores = () => [...new Set(reports.map(r => r.store).filter(Boolean))];
@@ -875,15 +970,27 @@ function renderLoadSelect(){
 }
 function startNew(){
   const d = normReport(emptyReport());
-  const prev = reports.find(r => r.store === d.store) || reports[0];
-  if (prev){ // 前回の日報から、変わりにくい項目を引き継ぐ
-    Object.assign(d, {store:prev.store, period:prev.period, month:prev.month, reporter:prev.reporter, target_man:prev.target_man, breakeven_man:prev.breakeven_man,
+  const prev = reports.find(r => r.store === d.store) || (canAdmin() ? reports[0] : null);
+  if (prev){ // 前回の日報から、変わりにくい項目を引き継ぐ（目標・損益分岐点などは店舗設定から）
+    Object.assign(d, {store:prev.store, period:prev.period, month:prev.month, reporter:prev.reporter,
       prospects:prev.prospects, collect_wait:prev.collect_wait, deals:clone(prev.deals)});
     d.staff = prev.staff.map(s => { const n = emptyStaff(s.name); METRICS.forEach(([m]) => n[m].target = s[m].target); return n; });
-    d.workdays.month_days = prev.workdays.month_days;
   }
-  draft = d; draftBase = ''; setDirty(false); renderForm();
-  $('#editState').textContent = prev ? '新規（前回の目標・商談車輌を引き継ぎ）' : '新規';
+  // 店舗設定に新しい月度があれば、期・月度はそちらに合わせる
+  const ls = latestSetting(d.store);
+  if (ls && (!prev || monthOrder(ls) > monthOrder(prev))){ d.period = ls.period; d.month = ls.month; }
+  const st = getSetting(d.store, d.period, d.month);
+  if (st){
+    if (!d.reporter && st.reporter) d.reporter = st.reporter;
+    // 営業メンバーが登録されていれば、その顔ぶれで商談車輌の行を作る
+    if ((st.members || []).length) d.deals = st.members.map(m => ({staff:m, stock_nos:((d.deals.find(x => x.staff === m) || {}).stock_nos) || ''}));
+  }
+  if (!canAdmin() && window.ShimaAuth && ShimaAuth.user() && ShimaAuth.user().name) d.reporter = ShimaAuth.user().name;   // 報告者はログインした本人
+  if (!d.deals.length) d.deals = [{staff:'', stock_nos:''}];
+  draft = d; draftBase = '';
+  const pulled = shodanDeals.length ? pullAllDeals(true) : null;   // 商談車輌は毎回、商談ボードの最新を取り込む
+  setDirty(false); renderForm();
+  $('#editState').textContent = '新規' + (pulled ? `（商談車輌は商談ボードから ${pulled.people}人・${pulled.total}台を取り込み済み）` : (prev ? '（前回の商談車輌を引き継ぎ）' : ''));
 }
 function openReport(r){
   draft = normReport(r); draftBase = r.updated_at || ''; setDirty(false); renderForm();
@@ -896,9 +1003,14 @@ const inp = (k, val, o = {}) => `<input type="${o.type || 'text'}" data-k="${k}"
 const fld = (label, k, val, o = {}) => `<div class="f ${o.n ? 'n' : ''}"><label>${label}</label>${o.unit ? `<div class="unit-in">${inp(k, val, o)}<span>${o.unit}</span></div>` : inp(k, val, o)}</div>`;
 const staffNames = () => [...new Set([...draft.staff.map(s => s.name), ...draft.deals.map(d => d.staff), ...reports.flatMap(r => r.staff.map(s => s.name)), ...shodanReps()].filter(Boolean))];
 
+const roFld = (label, val) => `<div class="f"><label>${label}</label><div class="ro-val">${esc(val || '—')}</div></div>`;
 function renderForm(){
   const d = draft;
+  const admin = canAdmin();
+  const st = getSetting(d.store, d.period, d.month);
+  const fixed = !admin && !!st;     // 一般の人は、店舗設定がある項目を入力しない
   const names = staffNames();
+  const cands = staffCandidates(d);
   const storeList = [...new Set([...stores(), '62:大阪-店舗型'])];
   $('#formBody').innerHTML = `
   <datalist id="dlStaff">${names.map(n => `<option value="${esc(n)}">`).join('')}${names.map(n => shortName(n)).filter((v, i, a) => a.indexOf(v) === i).map(n => `<option value="${esc(n)}">`).join('')}</datalist>
@@ -906,17 +1018,21 @@ function renderForm(){
 
   <div class="form-sec"><h3>② 基本情報</h3><div class="f-grid">
     ${fld('報告日', 'report_date', d.report_date, {type:'date'})}
+    ${fixed ? roFld('店舗', d.store) + roFld('期・月度', `${d.period || '—'}期 ${d.month || '—'}月度`) : `
     ${fld('店舗', 'store', d.store, {list:'dlStore', ph:'62:大阪-店舗型'})}
     ${fld('期', 'period', d.period, {unit:'期', ph:'47'})}
-    ${fld('月度', 'month', d.month, {unit:'月度', ph:'11'})}
+    ${fld('月度', 'month', d.month, {unit:'月度', ph:'11'})}`}
     ${fld('報告者', 'reporter', d.reporter)}
-  </div></div>
+  </div>${!admin && !st ? `<div class="check-line warn-line">${d.store ? `「${esc(d.store)}」` : '所属店舗'}の店舗設定がまだありません。目標・損益分岐点は管理者が「店舗設定」で登録します。それまでは下の欄に入力してください。</div>` : ''}</div>
 
-  <div class="form-sec"><h3>③ 粗利の目標と実績 <span class="muted">（日報の書き方どおり万円で入力）</span></h3><div class="f-grid">
-    ${fld('目標', 'target_man', d.target_man, {n:1, unit:'万円'})}
-    ${fld('損益分岐点', 'breakeven_man', d.breakeven_man, {n:1, unit:'万円'})}
-    ${fld('実績', 'actual_man', d.actual_man, {n:1, unit:'万円'})}
-    ${fld('当月稼働日', 'workdays.month_days', d.workdays.month_days, {n:1, unit:'日'})}
+  <div class="form-sec"><h3>③ 粗利の目標と実績 <span class="muted">（万円）</span></h3>
+  ${fixed ? `<div class="fixed-box"><div class="muted">店舗設定（管理者が登録）${st.exact ? '' : '　<span class="neg">※今月度の設定がないため前月度の値</span>'}</div>
+    <div class="fixed-vals"><span>目標 <b>${fmt(st.gp_target_man)}万</b></span><span>損益分岐点 <b>${fmt(st.breakeven_man)}万</b></span><span>当月稼働日 <b>${fmt(st.month_days)}日</b></span>${st.sales_target_man != null ? `<span>売上目標 <b>${fmt(st.sales_target_man)}万</b></span>` : ''}${st.units_target != null ? `<span>台数目標 <b>${fmt(st.units_target)}台</b></span>` : ''}</div></div>` : `<div class="check-line" id="stHint" style="margin:-4px 0 8px"></div>`}
+  <div class="f-grid">
+    ${fixed ? '' : fld('目標', 'target_man', d.target_man, {n:1, unit:'万円', ph:'店舗設定'})}
+    ${fixed ? '' : fld('損益分岐点', 'breakeven_man', d.breakeven_man, {n:1, unit:'万円', ph:'店舗設定'})}
+    ${fld('実績（今月の累計）', 'actual_man', d.actual_man, {n:1, unit:'万円'})}
+    ${fixed ? '' : fld('当月稼働日', 'workdays.month_days', d.workdays.month_days, {n:1, unit:'日', ph:'店舗設定'})}
     ${fld('稼働日（経過）', 'workdays.elapsed_days', d.workdays.elapsed_days, {n:1, unit:'日'})}
     ${fld('残り稼働日', 'workdays.remaining_days', d.workdays.remaining_days, {n:1, unit:'日', ph:'自動'})}
   </div>
@@ -925,9 +1041,9 @@ function renderForm(){
     <div class="f"><label>回収待ち（1行に1件）</label><textarea data-k="collect_wait" rows="3">${esc(d.collect_wait)}</textarea></div>
   </div></div>
 
-  <div class="form-sec"><h3>④ 商談車輌 <button class="btn small" data-act="addDeal">＋ 担当者を追加</button></h3>
-    <p class="muted deal-hint">担当者を選ぶと、商談ボードでその人が担当している商談中の在庫番号を自動で入れます（入札会・移動は除く）。「商談ボード」ボタンで取り込み直せます。</p>
-    ${d.deals.map((x, i) => `<div class="list-row deal-in">${inp(`deals.${i}.staff`, x.staff, {list:'dlStaff', ph:'担当者'})}${inp(`deals.${i}.stock_nos`, x.stock_nos, {ph:'在庫番号を / 区切りで（例 7979/7792/7988）'})}<button class="btn small pull" data-act="pullDeal" data-i="${i}" title="商談ボードから取り込む">商談ボード</button><button class="x" data-act="delDeal" data-i="${i}" title="削除">×</button></div>`).join('')}
+  <div class="form-sec"><h3>④ 商談車輌 <button class="btn small" data-act="addDeal">＋ 担当者を追加</button> <button class="btn small" data-act="pullAll">全員分を商談ボードから取り込み直す</button></h3>
+    <p class="muted deal-hint">担当者を選ぶと、商談ボードでその人が担当している商談中の在庫番号を自動で入れます（入札会・移動は除く）。新規の日報では全員分を自動で取り込みます。</p>
+    ${d.deals.map((x, i) => `<div class="list-row deal-in">${staffSelect(i, x.staff, cands)}${inp(`deals.${i}.stock_nos`, x.stock_nos, {ph:'在庫番号を / 区切りで（例 7979/7792/7988）'})}<button class="btn small pull" data-act="pullDeal" data-i="${i}" title="商談ボードから取り込む">商談ボード</button><button class="x" data-act="delDeal" data-i="${i}" title="削除">×</button></div>`).join('')}
   </div>
 
   <div class="form-sec"><h3>⑤ 問い合わせ件数</h3>
@@ -936,6 +1052,7 @@ function renderForm(){
       ${INQ.map(([k, l]) => `<div class="sub">${l}</div><div>${inp('inq_today.' + k, d.inq_today[k], {n:1})}</div><div>${inp('inq_total.' + k, d.inq_total[k], {n:1})}</div>`).join('')}
       <div class="sub">問合総数</div><div style="text-align:right;padding-right:8px" id="inqTodaySum"></div><div>${inp('inq_total.total', d.inq_total.total, {n:1, ph:'自動'})}</div>
     </div>
+    <div class="check-line" id="inqHint"></div>
     <div class="f-grid" style="margin-top:10px">
       ${fld('店舗成約率', 'store_close_rate', d.store_close_rate, {n:1, unit:'%'})}
       ${fld('営業成約率', 'sales_close_rate', d.sales_close_rate, {n:1, unit:'%'})}
@@ -970,7 +1087,18 @@ function renderForm(){
     <div class="check-line" id="salesCheck"></div>
   </div>
   <div class="f"><label>メモ（任意）</label><textarea data-k="note" rows="2">${esc(d.note)}</textarea></div>`;
-  updateLive();
+  updateLive(); updateSettingHints();
+}
+
+/* 日報フォームの空欄に、店舗設定の値を薄字で見せる */
+function updateSettingHints(){
+  const el = $('#stHint'); if (!el) return;
+  const st = getSetting(draft.store, draft.period, draft.month);
+  const ph = (k, v) => { const i = document.querySelector(`[data-k="${k}"]`); if (i) i.placeholder = v != null && v !== '' ? fmt(v) + '（店舗設定）' : '未設定'; };
+  ph('target_man', st && st.gp_target_man); ph('breakeven_man', st && st.breakeven_man); ph('workdays.month_days', st && st.month_days);
+  if (!draft.store){ el.textContent = ''; return; }
+  if (!st){ el.innerHTML = `「${esc(draft.store)}」の店舗設定がありません。` + (canAdmin() ? `<a href="#" onclick="openStoreTab();return false">店舗設定タブ</a>で目標・損益分岐点を登録しておくと、毎日入力しなくて済みます。` : ''); return; }
+  el.innerHTML = `店舗設定（${esc(st.period || '')}期${esc(st.month || '')}月度${st.exact ? '' : '・直近の設定を流用'}）：目標 ${fmt(st.gp_target_man)}万／損益分岐点 ${fmt(st.breakeven_man)}万／稼働日 ${fmt(st.month_days)}日。空欄の項目はこの値を使います。`;
 }
 
 function pgCard(base, s, i){
@@ -981,7 +1109,29 @@ function pgCard(base, s, i){
     </div></div>`;
 }
 
+/* 累計の自動計算：同じ店舗・期・月度で直前の日報の累計＋当日。月度最初の日報なら当日の件数がそのまま累計 */
+function prevReportOf(d){
+  return reports.filter(r => r.store === d.store && String(r.period) === String(d.period) && String(r.month) === String(d.month) && r.report_date < d.report_date && r.id !== d.id)
+    .sort((a, b) => a.report_date < b.report_date ? 1 : -1)[0] || null;
+}
+function autoInqTotal(d){
+  const p = prevReportOf(d); const vals = {}; let total = 0, any = false;
+  INQ.forEach(([k]) => { const t = num(d.inq_today[k]), b = p ? num(p.inq_total[k]) : 0;
+    if (t == null && (b == null || !p)){ vals[k] = null; return; }
+    vals[k] = (b || 0) + (t || 0); total += vals[k]; any = true; });
+  vals.total = any ? total : null;
+  return {vals, prev:p};
+}
+function updateInqAuto(){
+  const hint = $('#inqHint'); if (!hint) return;
+  const {vals, prev} = autoInqTotal(draft);
+  INQ.concat([['total']]).forEach(([k]) => { const i = document.querySelector(`[data-k="inq_total.${k}"]`); if (i) i.placeholder = vals[k] != null ? '自動 ' + fmt(vals[k]) : '自動'; });
+  const manual = INQ.concat([['total']]).some(([k]) => num(draft.inq_total[k]) != null);
+  hint.innerHTML = (prev ? `累計は、前回（${shortDate(prev.report_date)}）の累計＋当日の件数で自動計算します。` : '今月度で最初の日報のため、当日の件数がそのまま累計になります。')
+    + '空欄のまま保存すると自動の値が入ります。' + (manual ? ` <button class="btn small" data-act="clearInqTotal">累計を自動計算に戻す</button>` : '');
+}
 function updateLive(){
+  updateInqAuto();
   const d = draft;
   const ts = INQ.reduce((s, [k]) => s + (num(d.inq_today[k]) || 0), 0);
   const el = $('#inqTodaySum'); if (el) el.textContent = ts + '件';
@@ -1001,9 +1151,13 @@ function updateLive(){
 document.addEventListener('input', e => {
   const t = e.target; if (!t.dataset || !t.dataset.k || !t.closest('#formBody')) return;
   let v = t.value; if (t.hasAttribute('data-n')) v = num(v);
+  if (t.tagName === 'SELECT' && v === '__other') return;   // 「一覧にない人」は change で処理
   setPath(draft, t.dataset.k, v);
+  if (['store','period','month'].includes(t.dataset.k)) updateSettingHints();
   if (t.dataset.k === 'workdays.month_days' || t.dataset.k === 'workdays.elapsed_days'){
-    const w = draft.workdays; if (w.month_days != null && w.elapsed_days != null){ w.remaining_days = w.month_days - w.elapsed_days; const r = document.querySelector('[data-k="workdays.remaining_days"]'); if (r) r.value = w.remaining_days; }
+    const w = draft.workdays; const cfgSt = getSetting(draft.store, draft.period, draft.month) || {};
+    const md = w.month_days != null ? w.month_days : num(cfgSt.month_days);   // 当月稼働日は店舗設定の値でもよい
+    if (md != null && w.elapsed_days != null){ w.remaining_days = md - w.elapsed_days; const r = document.querySelector('[data-k="workdays.remaining_days"]'); if (r) r.value = w.remaining_days; }
   }
   setDirty(true); updateLive();
 });
@@ -1013,6 +1167,10 @@ document.addEventListener('click', e => {
   const acts = {
     addDeal: () => d.deals.push({staff:'', stock_nos:''}), delDeal: () => d.deals.splice(i, 1),
     pullDeal: () => { if (!pullDeal(i, true)) throw 'skip'; },
+    pullAll: () => { if (!shodanDeals.length){ toast('商談ボードの商談を読み込めていません。「更新」を押してからお試しください', 4000); throw 'skip'; }
+      if (d.deals.some(x => x.stock_nos) && !confirm('今入っている在庫番号を、商談ボードの最新の内容に置き換えますか？')) throw 'skip';
+      pullAllDeals(false); },
+    clearInqTotal: () => { d.inq_total = {}; },
     addVoice: () => d.voices.push({staff:'', text:'', customer:''}), delVoice: () => d.voices.splice(i, 1),
     addStaff: () => d.staff.push(emptyStaff()), delStaff: () => { if (confirm('この社員の進捗を削除しますか？')) d.staff.splice(i, 1); },
     recalcTotal: () => { d.total = sumStaff(d.staff); toast('営業別の合計でTOTALを更新しました'); },
@@ -1026,6 +1184,10 @@ document.addEventListener('change', e => {
   const t = e.target; if (!t.dataset || !t.closest('#formBody')) return;
   const m = /^deals\.(\d+)\.staff$/.exec(t.dataset.k || ''); if (!m) return;
   const i = Number(m[1]);
+  if (t.value === '__other'){
+    const name = (prompt('担当者名を入力してください（商談ボードの営業担当名と同じ表記だと在庫番号を取り込めます）') || '').trim();
+    draft.deals[i].staff = name; if (name) pullDeal(i, true); setDirty(true); renderForm(); return;
+  }
   if (!draft.deals[i] || !draft.deals[i].staff) return;
   if (pullDeal(i, true)){ setDirty(true); const el = document.querySelector(`[data-k="deals.${i}.stock_nos"]`); if (el) el.value = draft.deals[i].stock_nos; }
 });
@@ -1036,7 +1198,10 @@ async function save(force){
   if (!d.report_date || !d.store){ toast('報告日と店舗を入力してください'); return; }
   d.deals = d.deals.filter(x => x.staff || x.stock_nos); d.voices = d.voices.filter(x => x.text);
   d.staff = d.staff.filter(s => s.name);
-  if (d.inq_total.total == null){ const s = INQ.reduce((a, [k]) => a + (num(d.inq_total[k]) || 0), 0); if (s) d.inq_total.total = s; }
+  // 累計の空欄は「前回の累計＋当日」で埋める
+  const auto = autoInqTotal(d).vals;
+  INQ.forEach(([k]) => { if (num(d.inq_total[k]) == null && auto[k] != null) d.inq_total[k] = auto[k]; });
+  if (num(d.inq_total.total) == null && INQ.some(([k]) => num(d.inq_total[k]) != null)) d.inq_total.total = INQ.reduce((a, [k]) => a + (num(d.inq_total[k]) || 0), 0);
   if (d.actual_man == null){ const c = calc(d); if (c.gpA != null) d.actual_man = man(c.gpA); }
   const newId = d.report_date + '_' + d.store;
   const base = (draft.id && draft.id === newId) ? draftBase : ((reports.find(r => r.id === newId) || {}).updated_at || '');
@@ -1334,7 +1499,8 @@ function mergeExtraction(x){
   const put = (k, v) => { if (v && (!d.id || !d[k])) d[k] = v; };
   put('period', h.period && String(h.period).replace(/期/g, ''));
   put('month', h.month && String(h.month).replace(/月度?/g, ''));
-  put('store', h.store);
+  const fixedSt = !canAdmin() && getSetting(d.store, d.period, d.month);   // 一般の人は店舗設定の値を使う
+  if (!fixedSt) put('store', h.store);
   if (h.report_date && !d.id) d.report_date = h.report_date;
   const msgs = [];
   kindsOf(x).forEach(kind => {
@@ -1344,13 +1510,14 @@ function mergeExtraction(x){
       d.summary = Object.assign({}, d.summary, x.summary || {});
       d.staff = (x.staff || []).filter(s => s.name).map(normStaff);
       d.total = x.total ? normStaff(Object.assign({name:'TOTAL'}, x.total)) : sumStaff(d.staff);
-      const w = x.workdays || {}; ['month_days','elapsed_days','remaining_days','planned_gp_k','daily_gp_target_k'].forEach(k => { if (w[k] != null) d.workdays[k] = w[k]; });
-      if (d.total && d.total.gp.target != null && d.target_man == null) d.target_man = man(d.total.gp.target);
+      const w = x.workdays || {}; ['month_days','elapsed_days','remaining_days','planned_gp_k','daily_gp_target_k'].forEach(k => { if (w[k] != null && !(fixedSt && k === 'month_days')) d.workdays[k] = w[k]; });
+      if (d.total && d.total.gp.target != null && d.target_man == null && !fixedSt) d.target_man = man(d.total.gp.target);
       const ga = first(d.total && d.total.gp.actual, d.summary.gp_k); if (ga != null) d.actual_man = man(ga);
       msgs.push(`社員別進捗 ${d.staff.length}名`);
     } else if (kind === 'daily_report'){
       const r = x.daily_report || {};
-      ['target_man','breakeven_man','actual_man','store_close_rate','sales_close_rate'].forEach(k => { if (r[k] != null) d[k] = r[k]; });
+      const keepFixed = !canAdmin() && getSetting(d.store, d.period, d.month);   // 一般の人は店舗設定の目標・損益分岐点を使う
+      ['target_man','breakeven_man','actual_man','store_close_rate','sales_close_rate'].forEach(k => { if (r[k] != null && !(keepFixed && (k === 'target_man' || k === 'breakeven_man'))) d[k] = r[k]; });
       if (r.prospects && r.prospects.length) d.prospects = r.prospects.join('\n');
       if (r.collect_wait && r.collect_wait.length) d.collect_wait = r.collect_wait.join('\n');
       if (r.deals && r.deals.length) d.deals = r.deals.map(z => ({staff:z.staff || '', stock_nos:(z.stock_nos || []).join('/')}));
@@ -1481,6 +1648,74 @@ function renderLine(regen = true){
 }
 
 /* ============================================================
+   店舗設定タブ
+   ============================================================ */
+const ST_FIELDS = [['store','店舗',{list:'dlStore2', ph:'62:大阪-店舗型'}],['period','期',{unit:'期', ph:'47'}],['month','月度',{unit:'月度', ph:'11'}],
+  ['gp_target_man','粗利目標',{n:1, unit:'万円'}],['breakeven_man','損益分岐点',{n:1, unit:'万円'}],['sales_target_man','売上目標',{n:1, unit:'万円'}],
+  ['units_target','販売台数目標',{n:1, unit:'台'}],['month_days','当月稼働日',{n:1, unit:'日'}],['reporter','報告者（既定）',{}]];
+let stEditing = null;
+function renderStoreForm(st){
+  st = st || {};
+  const storeList = [...new Set([...stores(), ...storeSettings.map(x => x.store), '62:大阪-店舗型'])];
+  $('#stForm').innerHTML = `<datalist id="dlStore2">${storeList.map(x => `<option value="${esc(x)}">`).join('')}</datalist>` +
+    ST_FIELDS.map(([k, l, o]) => `<div class="f ${o.n ? 'n' : ''}"><label>${l}</label>${o.unit ? `<div class="unit-in">` : ''}<input type="text" id="st_${k}" ${o.n ? 'inputmode="decimal"' : ''} ${o.list ? `list="${o.list}"` : ''} ${o.ph ? `placeholder="${esc(o.ph)}"` : ''} value="${esc(st[k] ?? '')}" ${o.n ? 'style="text-align:right"' : ''}>${o.unit ? `<span>${o.unit}</span></div>` : ''}</div>`).join('');
+  $('#stMembers').value = (st.members || []).join('\n');
+  renderMemberHelp();
+  $('#btnStDel').style.display = st.key ? '' : 'none';
+  $('#stFormTitle').textContent = st.key ? `設定を編集（${st.store} ${st.period || ''}期${st.month || ''}月度）` : '設定を登録';
+  stEditing = st.key || null;
+}
+function renderStoreList(){
+  const box = $('#stList'); if (!box) return;
+  if (!storeSettings.length){ box.innerHTML = '<div class="empty">まだありません</div>'; return; }
+  const list = storeSettings.slice().sort((a, b) => a.store < b.store ? -1 : a.store > b.store ? 1 : monthOrder(b) - monthOrder(a));
+  box.innerHTML = `<table class="tbl"><thead><tr><th>店舗・月度</th><th class="n">粗利目標</th><th class="n">損益分岐点</th><th class="n">稼働日</th><th></th></tr></thead><tbody>` +
+    list.map(x => `<tr><td>${esc(x.store)}<div class="muted">${esc(x.period || '')}期${esc(x.month || '')}月度${x.members && x.members.length ? '　' + x.members.length + '名' : ''}</div></td>
+      <td class="n">${fmt(x.gp_target_man)}万</td><td class="n">${fmt(x.breakeven_man)}万</td><td class="n">${fmt(x.month_days)}日</td>
+      <td><button class="btn small" data-st-edit="${esc(x.key)}">編集</button> <button class="btn small" data-st-copy="${esc(x.key)}" title="翌月度の設定として複製">翌月へ複製</button></td></tr>`).join('') + '</tbody></table>';
+}
+function openStoreTab(){ switchTab('stores'); const st = getSetting(draft.store, draft.period, draft.month); renderStoreForm(st && st.exact ? st : {store:draft.store, period:draft.period, month:draft.month, members:st ? st.members : []}); }
+/* 営業メンバー欄の下に、商談ボードの担当者名を出す（この店舗で商談を持つ人を先頭に） */
+function renderMemberHelp(){
+  const box = $('#stMemberHelp'); if (!box) return;
+  const store = ($('#st_store') && $('#st_store').value.trim()) || '';
+  const here = [...new Set(shodanDeals.filter(x => x.store && store && store.indexOf(x.store) >= 0).map(x => x.rep))];
+  const all = shodanReps().filter(r => !here.includes(r)).sort((a, b) => a.localeCompare(b, 'ja'));
+  box.innerHTML = !shodanDeals.length ? '' : `商談ボードの担当者名：${here.length ? `<b>${here.map(esc).join('・')}</b>（この店舗の商談あり）　` : ''}${all.map(esc).join('・')}`
+    + (here.length ? ` <button class="btn small" type="button" id="btnStFill">この店舗の担当者を入れる</button>` : '');
+  const b = $('#btnStFill'); if (b) b.onclick = () => { $('#stMembers').value = here.join('\n'); };
+}
+async function saveStoreSetting(){
+  if (!canAdmin()){ toast('店舗設定は管理者だけが変更できます'); return; }
+  const st = {};
+  ST_FIELDS.forEach(([k, , o]) => { const v = $('#st_' + k).value.trim(); st[k] = o.n ? num(v) : v; });
+  st.period = String(st.period || '').replace(/期/g, ''); st.month = String(st.month || '').replace(/月度?/g, '');
+  st.members = $('#stMembers').value.split(/\n/).map(x => x.trim()).filter(Boolean);
+  if (!st.store || !st.month){ toast('店舗と月度は必須です'); return; }
+  const newKey = stKey(st.store, st.period, st.month);
+  if (newKey !== stEditing && storeSettings.some(x => x.key === newKey) && !confirm('同じ店舗・月度の設定があります。上書きしますか？')) return;
+  $('#btnStSave').disabled = true;
+  try {
+    const j = await apiSaveStore(st); if (!j.ok){ toast('保存できませんでした：' + (j.error || ''), 5000); return; }
+    if (stEditing && stEditing !== newKey) await apiDeleteStore(stEditing);
+    toast('店舗設定を保存しました'); await reload(); renderStoreForm(storeSettings.find(x => x.key === newKey));
+  } catch(e){ toast('保存エラー：' + e.message, 5000); }
+  finally { $('#btnStSave').disabled = false; }
+}
+$('#btnStSave').onclick = saveStoreSetting;
+document.addEventListener('input', e => { if (e.target && e.target.id === 'st_store') renderMemberHelp(); });
+$('#btnStNew').onclick = () => renderStoreForm({});
+$('#btnStDel').onclick = async () => { if (!stEditing || !confirm('この設定を削除しますか？')) return; const j = await apiDeleteStore(stEditing); if (!j.ok){ toast('削除できませんでした'); return; } toast('削除しました'); await reload(); renderStoreForm({}); };
+document.addEventListener('click', e => {
+  const ed = e.target.closest('[data-st-edit]'); if (ed){ renderStoreForm(storeSettings.find(x => x.key === ed.dataset.stEdit)); window.scrollTo(0, 0); return; }
+  const cp = e.target.closest('[data-st-copy]');
+  if (cp){ const src = storeSettings.find(x => x.key === cp.dataset.stCopy); if (!src) return;
+    let p = Number(src.period) || '', m = (Number(src.month) || 0) + 1; if (m > 12) m = 1;
+    renderStoreForm(Object.assign(clone(src), {key:'', period:String(p), month:String(m)})); stEditing = null;
+    toast('翌月度の設定として複製しました。期・目標を確認して保存してください', 4000); window.scrollTo(0, 0); }
+});
+
+/* ============================================================
    イベント
    ============================================================ */
 function switchTab(t){
@@ -1488,6 +1723,7 @@ function switchTab(t){
   document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + t));
   $('#saveBar').classList.toggle('on', t === 'input');
   if (t === 'line') renderLine(false);
+  if (t === 'stores' && !$('#st_store')) renderStoreForm({});
 }
 document.querySelectorAll('nav.tabs button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 $('#btnReload').onclick = reload;
@@ -1575,5 +1811,6 @@ else ShimaAuth.init({
   onRelogin: () => reload()
 });
 </script>
+<script src="ocr.js"></script>
 </body>
 </html>
