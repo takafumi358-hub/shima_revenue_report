@@ -262,7 +262,7 @@ svg text{font-family:inherit;font-weight:700}
     <div class="form-sec">
       <h3>① 画像・テキストから取り込む</h3>
       <div class="drop" id="drop">
-        販売明細・社員別進捗の<b>PDF</b>をここにドロップ／タップして選択<br><span class="muted">ExcelからPDF保存したものを読み取ります（スキャンしたPDF・画像は不可）</span>
+        販売明細・その他売上・社員別進捗の<b>PDF</b>をここにドロップ／タップして選択<br><span class="muted">ExcelからPDF保存したものを読み取ります（スキャンしたPDF・画像は不可）</span>
         <input type="file" id="fileIn" accept="application/pdf,.pdf" multiple hidden>
       </div>
       <div class="queue" id="queue"></div>
@@ -573,7 +573,7 @@ function emptyReport(){
     target_man:null, breakeven_man:null, actual_man:null, prospects:'', collect_wait:'',
     deals:[{staff:'', stock_nos:''}], inq_today:{}, inq_total:{}, store_close_rate:null, sales_close_rate:null,
     voices:[], summary:{}, staff:[], total:null, workdays:{month_days:null, elapsed_days:null, remaining_days:null},
-    sales_rows:[], note:'', updated_at:'' };
+    sales_rows:[], other_rows:[], note:'', updated_at:'' };
 }
 function normMetric(m){ const o = emptyMetric(); if (m) Object.keys(o).forEach(k => o[k] = num(m[k])); return o; }
 function normStaff(s){ return {name: (s && s.name) || '', units:normMetric(s && s.units), sales:normMetric(s && s.sales), gp:normMetric(s && s.gp)}; }
@@ -583,6 +583,7 @@ function normReport(r){
   o.workdays = Object.assign({month_days:null, elapsed_days:null, remaining_days:null}, o.workdays || {});
   o.deals = (o.deals || []).map(d => ({staff:d.staff || '', stock_nos: Array.isArray(d.stock_nos) ? d.stock_nos.join('/') : (d.stock_nos || '')}));
   o.voices = (o.voices || []).map(v => ({staff:v.staff || '', text:v.text || '', customer:v.customer || ''}));
+  o.sales_rows = o.sales_rows || []; o.other_rows = o.other_rows || [];
   o.inq_today = o.inq_today || {}; o.inq_total = o.inq_total || {};
   return o;
 }
@@ -939,8 +940,21 @@ function pipeHTML(r){
 }
 const splitLines = s => String(s || '').split(/\n/).map(x => x.replace(/^[・\s]+/, '').trim()).filter(Boolean);
 
+const sumOf = (rows, k) => (rows || []).reduce((s, r) => s + (num(r[k]) || 0), 0);
+/* その他売上（陸送費・架装費など、車両本体以外の売上） */
+function otherHTML(r, compact){
+  const rows = r.other_rows || [], cars = r.sales_rows || []; if (!rows.length) return '';
+  const tp = sumOf(rows, 'price'), tg = sumOf(rows, 'gross_profit'), ap = tp + sumOf(cars, 'price'), ag = tg + sumOf(cars, 'gross_profit');
+  const man1 = v => fmtMan(v != null ? v / 1000 : null);
+  return `<h3 style="margin-top:14px">その他売上</h3><table class="tbl sales-tbl"><thead><tr><th>内容・車輌</th><th class="n">販売価格</th><th class="n">粗利・粗利率</th><th>担当・販売先</th></tr></thead><tbody>`
+    + rows.map(s => { const p = num(s.price), g = num(s.gross_profit); return `<tr><td>${esc(s.content || '')}<div class="muted">${esc(s.model || '')}</div></td><td class="n">${man1(p)}</td>
+      <td class="n"><b>${man1(g)}</b><div class="muted">${fmtPct(pct(g, p))}</div></td><td>${esc(shortName(s.sales_rep))}<div class="muted">${esc(s.destination || '')}</div></td></tr>`; }).join('')
+    + `</tbody><tfoot><tr><td>その他 合計 ${rows.length}件</td><td class="n">${man1(tp)}</td><td class="n"><b>${man1(tg)}</b><div class="muted">${fmtPct(pct(tg, tp))}</div></td><td></td></tr>`
+    + (cars.length ? `<tr><td>車輌＋その他 合計</td><td class="n">${man1(ap)}</td><td class="n"><b>${man1(ag)}</b><div class="muted">${fmtPct(pct(ag, ap))}</div></td><td></td></tr>` : '') + '</tfoot></table>';
+}
 function salesHTML(r, compact = false){
   const rows = r.sales_rows || [];
+  if (!rows.length && (r.other_rows || []).length) return otherHTML(r, compact);
   if (!rows.length) return '<div class="empty">販売明細がありません（Excelの販売明細キャプチャを取り込むと表示されます）</div>';
   let tp = 0, tg = 0;
   const body = rows.map((s, i) => { const p = num(s.price), g = num(s.gross_profit); tp += p || 0; tg += g || 0; const rate = pct(g, p);
@@ -953,7 +967,7 @@ function salesHTML(r, compact = false){
     </tr>`; }).join('');
   return `<table class="tbl sales-tbl"><thead><tr><th>在庫番号・車輌</th>${compact ? '' : '<th>在庫店舗</th>'}<th class="n">販売価格</th><th class="n">粗利・粗利率</th><th>販売担当・販売先</th></tr></thead>
     <tbody>${body}</tbody>
-    <tfoot><tr><td>合計 ${rows.length}台</td>${compact ? '' : '<td class="hide-sp"></td>'}<td class="n">${fmtMan(tp / 1000)}</td><td class="n"><b>${fmtMan(tg / 1000)}</b><div class="muted">${fmtPct(pct(tg, tp))}</div></td><td><span class="muted">台当たり ${fmtMan(tg / 1000 / rows.length)}</span></td></tr></tfoot></table>`;
+    <tfoot><tr><td>合計 ${rows.length}台</td>${compact ? '' : '<td class="hide-sp"></td>'}<td class="n">${fmtMan(tp / 1000)}</td><td class="n"><b>${fmtMan(tg / 1000)}</b><div class="muted">${fmtPct(pct(tg, tp))}</div></td><td><span class="muted">台当たり ${fmtMan(tg / 1000 / rows.length)}</span></td></tr></tfoot></table>` + otherHTML(r, compact);
 }
 
 function voicesHTML(r){
@@ -1083,6 +1097,16 @@ function renderForm(){
       ${fld('仕入者', `sales_rows.${i}.buyer`, s.buyer)}${fld('仕入価格(円)', `sales_rows.${i}.cost`, s.cost, {n:1})}${fld('評価損', `sales_rows.${i}.valuation_loss`, s.valuation_loss, {n:1})}
       ${fld('付加価値', `sales_rows.${i}.added_value`, s.added_value, {n:1})}${fld('諸経費', `sales_rows.${i}.expenses`, s.expenses, {n:1})}${fld('販売価格(円)', `sales_rows.${i}.price`, s.price, {n:1})}
       ${fld('粗利(円)', `sales_rows.${i}.gross_profit`, s.gross_profit, {n:1})}${fld('販売担当', `sales_rows.${i}.sales_rep`, s.sales_rep, {list:'dlStaff'})}${fld('販売先', `sales_rows.${i}.destination`, s.destination)}
+      ${fld('キャンペーン', `sales_rows.${i}.campaign_pt`, s.campaign_pt)}
+    </div></div>`).join('')}
+  </div>
+
+  <div class="form-sec"><h3>⑨ その他売上 <span class="muted">（陸送費・架装費など）</span> <button class="btn small" data-act="addOther">＋ 行を追加</button></h3>
+    ${d.other_rows.length ? '' : '<div class="empty">「その他」の帳票（内容・担当者の列がある表）を取り込むと自動で入ります</div>'}
+    ${d.other_rows.map((s, i) => `<div class="sr-card"><div class="row" style="margin-bottom:4px"><b>${i + 1}</b><span class="grow"></span><button class="x" data-act="delOther" data-i="${i}">×</button></div><div class="sr-grid">
+      ${fld('販売車', `other_rows.${i}.model`, s.model)}${fld('内容', `other_rows.${i}.content`, s.content)}${fld('仕入価格(円)', `other_rows.${i}.cost`, s.cost, {n:1})}
+      ${fld('付加価値', `other_rows.${i}.added_value`, s.added_value, {n:1})}${fld('販売価格(円)', `other_rows.${i}.price`, s.price, {n:1})}${fld('粗利(円)', `other_rows.${i}.gross_profit`, s.gross_profit, {n:1})}
+      ${fld('担当者', `other_rows.${i}.sales_rep`, s.sales_rep, {list:'dlStaff'})}${fld('販売先', `other_rows.${i}.destination`, s.destination)}
     </div></div>`).join('')}
     <div class="check-line" id="salesCheck"></div>
   </div>
@@ -1137,11 +1161,15 @@ function updateLive(){
   const el = $('#inqTodaySum'); if (el) el.textContent = ts + '件';
   const rows = d.sales_rows; const chk = $('#salesCheck');
   if (chk){
-    if (rows.length){
-      const tp = rows.reduce((s, r) => s + (num(r.price) || 0), 0), tg = rows.reduce((s, r) => s + (num(r.gross_profit) || 0), 0);
-      const c = calc(d);
-      chk.innerHTML = `明細合計：${rows.length}台／販売価格 ${fmt(Math.round(tp / 1000))}千円／粗利 ${fmt(Math.round(tg / 1000))}千円（粗利率 ${fmtPct(pct(tg, tp))}）`
-        + (c.gpA != null ? `　｜　進捗表の粗利実績 ${fmt(c.gpA)}千円${Math.abs(c.gpA - tg / 1000) >= 1 ? `（差 ${fmt(Math.round(c.gpA - tg / 1000))}千円）` : '（一致）'}` : '');
+    const oth = d.other_rows || [];
+    if (rows.length || oth.length){
+      const tp = sumOf(rows, 'price'), tg = sumOf(rows, 'gross_profit'), op = sumOf(oth, 'price'), og = sumOf(oth, 'gross_profit');
+      const k = v => fmt(Math.round(v / 1000)), c = calc(d), all = tg + og;
+      const near = v => Math.abs(c.gpA - v / 1000) < 1;
+      chk.innerHTML = (rows.length ? `車輌：${rows.length}台／販売価格 ${k(tp)}千円／粗利 ${k(tg)}千円（粗利率 ${fmtPct(pct(tg, tp))}）` : '')
+        + (oth.length ? `${rows.length ? '<br>' : ''}その他：${oth.length}件／販売価格 ${k(op)}千円／粗利 ${k(og)}千円` : '')
+        + (rows.length && oth.length ? `<br><b>合計：販売価格 ${k(tp + op)}千円／粗利 ${k(all)}千円</b>` : '')
+        + (c.gpA != null ? `<br>粗利実績（③または進捗表） ${fmt(c.gpA)}千円${near(all) ? '（一致）' : oth.length && near(tg) ? '（車輌だけの粗利と一致）' : `（差 ${fmt(Math.round(c.gpA - all / 1000))}千円）`}` : '');
     } else chk.textContent = '';
   }
   document.querySelectorAll('[data-rate]').forEach(e => { const m = getPath(d, e.dataset.rate); e.textContent = m ? fmtPct(pct(m.actual, m.target), 1) : ''; });
@@ -1175,6 +1203,7 @@ document.addEventListener('click', e => {
     addStaff: () => d.staff.push(emptyStaff()), delStaff: () => { if (confirm('この社員の進捗を削除しますか？')) d.staff.splice(i, 1); },
     recalcTotal: () => { d.total = sumStaff(d.staff); toast('営業別の合計でTOTALを更新しました'); },
     addSale: () => d.sales_rows.push({}), delSale: () => { if (confirm((i + 1) + '行目を削除しますか？')) d.sales_rows.splice(i, 1); },
+    addOther: () => d.other_rows.push({}), delOther: () => { if (confirm('その他売上の' + (i + 1) + '行目を削除しますか？')) d.other_rows.splice(i, 1); },
   };
   if (acts[b.dataset.act]){ try { acts[b.dataset.act](); } catch(x){ if (x === 'skip') return; throw x; } setDirty(true); renderForm(); }
 });
@@ -1243,7 +1272,7 @@ function renderQueue(){
   $('#btnExtract').disabled = !queue.some(q => q.cls !== 'ok');
 }
 const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
-const KIND_LABEL = {sales_detail:'販売明細', staff_progress:'社員別進捗', daily_report:'日報', unknown:'判別不可'};
+const KIND_LABEL = {sales_detail:'販売明細', staff_progress:'社員別進捗', other_sales:'その他売上', daily_report:'日報', unknown:'判別不可'};
 /* ============================================================
    無料の読み取り：PDF（pdf.js）・日報テキスト（ブラウザ内で解析）
    ============================================================ */
@@ -1506,6 +1535,8 @@ function mergeExtraction(x){
   kindsOf(x).forEach(kind => {
     if (kind === 'sales_detail'){
       d.sales_rows = (x.sales_rows || []).map(s => Object.assign({}, s)); msgs.push(`販売明細 ${d.sales_rows.length}台`);
+    } else if (kind === 'other_sales'){
+      d.other_rows = (x.other_rows || []).map(s => Object.assign({}, s)); msgs.push(`その他売上 ${d.other_rows.length}件`);
     } else if (kind === 'staff_progress'){
       d.summary = Object.assign({}, d.summary, x.summary || {});
       d.staff = (x.staff || []).filter(s => s.name).map(normStaff);
@@ -1610,7 +1641,7 @@ async function renderCaptures(r){
   const list = $('#capList');
   if (!r){ list.innerHTML = '<div class="empty">日報がありません</div>'; return; }
   const defs = [['summary', '① 進捗サマリー', capSummaryHTML(r)]];
-  if ((r.sales_rows || []).length) defs.push(['sales', '② 販売実績明細', capSalesHTML(r)]);
+  if ((r.sales_rows || []).length || (r.other_rows || []).length) defs.push(['sales', '② 販売実績明細', capSalesHTML(r)]);
   list.innerHTML = defs.map(([k, l]) => `<div style="margin-bottom:16px"><div class="row" style="margin-bottom:6px"><b>${l}</b><span class="grow"></span>
     <button class="btn small line" data-cap="copy" data-k="${k}">画像をコピー</button><button class="btn small" data-cap="save" data-k="${k}">保存</button><button class="btn small" data-cap="share" data-k="${k}">共有</button></div>
     <div class="cap-preview" id="prev-${k}"><div class="empty" style="padding:20px">画像を作成中…</div></div></div>`).join('');
@@ -1811,6 +1842,6 @@ else ShimaAuth.init({
   onRelogin: () => reload()
 });
 </script>
-<script src="ocr.js"></script>
+<script src="ocr.js?v=20261224b"></script>
 </body>
 </html>
