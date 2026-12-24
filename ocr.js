@@ -172,7 +172,7 @@ function snapName(s, names){
 /* 文字認識の結果の検算。合わない箇所を文章で返す */
 function checkOcr(x, pages){
   const w = [], h = x.header || {}, f = n => n == null ? '（空欄）' : Number(n).toLocaleString();
-  if (h.store && stores().length && !stores().includes(h.store)) w.push(`店舗名「${h.store}」は過去の日報にない名前です。読み違いでないか確認してください`);
+  if (h.store && h.store !== draft.store && stores().length && !stores().includes(h.store)) w.push(`店舗名「${h.store}」は過去の日報にない名前です。読み違いでないか確認してください`);
   if (!h.report_date) w.push('報告日が読めていません');
   const rows = x.sales_rows || [];
   rows.forEach(r => { const id = `販売明細 ${r.no}行目（在庫番号 ${r.stock_no || '不明'}）`;
@@ -180,10 +180,20 @@ function checkOcr(x, pages){
     const b = r.price - r.cost - (r.expenses || 0) - (r.added_value || 0), v = Math.abs(r.valuation_loss || 0);
     if (![b - v, b + v].some(z => Math.abs(z - r.gross_profit) <= 1)) w.push(`${id}：販売価格−仕入価格−経費などが粗利 ${f(r.gross_profit)} と合いません`); });
   if (rows.length){
-    const tl = pages.filter(p => /仕入/.test(p.text)).flatMap(p => p.lines).find(l => /合計/.test(l.items.map(i => i.s).join('')) && l.items.filter(i => isNumTok(i.s)).length >= 4);
+    const tl = pages.filter(p => /仕入/.test(p.text) && !isOtherSales(p)).flatMap(p => p.lines).find(l => /合計/.test(l.items.map(i => i.s).join('')) && l.items.filter(i => isNumTok(i.s)).length >= 4);
     if (tl){ const nums = tl.items.filter(i => isNumTok(i.s)).map(i => toNum(i.s));
       [['cost','仕入価格'],['price','販売価格'],['gross_profit','粗利']].forEach(([k, l]) => { const s = rows.reduce((a, r) => a + (r[k] || 0), 0); if (!nums.some(n => Math.abs(n - s) <= 1)) w.push(`販売明細：${l}の合計 ${f(s)} が、表の合計行と合いません（行の抜けか読み違い）`); }); }
     else w.push('販売明細：合計行が読めず、検算できていません');
+  }
+  const oth = x.other_rows || [];
+  oth.forEach(r => { const id = `その他売上 ${r.no}行目（${r.content || '内容不明'}）`;
+    if ([r.cost, r.price, r.gross_profit].some(v => v == null)) w.push(id + '：仕入価格・販売価格・粗利のどれかが読めていません');
+    else if (Math.abs(r.price - r.cost - (r.added_value || 0) - r.gross_profit) > 1) w.push(`${id}：販売価格−仕入価格−付加価値が粗利 ${f(r.gross_profit)} と合いません`); });
+  if (oth.length){
+    const tl = pages.filter(isOtherSales).flatMap(p => p.lines).find(l => /合計/.test(l.items.map(i => i.s).join('')));
+    const nums = tl ? tl.items.filter(i => isNumTok(i.s)).map(i => toNum(i.s)) : [];
+    if (!nums.length) w.push('その他売上：合計行が読めず、検算できていません');
+    else [['cost','仕入価格'],['price','販売価格'],['gross_profit','粗利']].forEach(([k, l]) => { const s = oth.reduce((a, r) => a + (r[k] || 0), 0); if (!nums.some(n => Math.abs(n - s) <= 1)) w.push(`その他売上：${l}の合計 ${f(s)} が、表の合計行と合いません（行の抜けか読み違い）`); });
   }
   if (x.staff){
     const ML = {units:'台数', sales:'売上', gp:'粗利'}, KL = {target:'目標', actual:'実績', lease:'リース分', collect_wait:'回収待ち', prospect:'見込み', forecast:'見通し'};
@@ -298,6 +308,7 @@ parseSales = function(pg){
       let t = its.map((i, j) => (j && Math.abs(i.y - its[j-1].y) < i.h * 0.5 ? ' ' : '') + i.s).join('').trim();
       if (c.k === 'model'){ t = t.replace(/^\d{1,2}\s+/, ''); const m = t.match(/^(.*?)-\s*([0-9A-Za-z]+)$/) || t.match(/^(.*)-\s*([0-9A-Za-z]+)$/);
         if (m){ o.model = m[1].trim(); o.chassis_no = m[2]; } else o.model = t; return; }
+      if (c.k === 'campaign_pt' && t && !isNumTok(t)){ o[c.k] = t.replace(/\s/g, ''); return; }   // 「対象車」などの文字
       if (SALES_NUM.includes(c.k)) o[c.k] = t ? toNum(t.split(' ').pop()) : null;
       else o[c.k] = normName(t.replace(/\s*[（(]\s*AA\s*[)）]/i, '(AA)'));
     });
@@ -305,6 +316,43 @@ parseSales = function(pg){
   });
   return {rows:out};
 };
+/* その他売上（販売車／内容／仕入価格／付加価値／販売価格／粗利／担当者／販売先） */
+const isOtherSales = pg => /内容/.test(pg.text) && /仕入価格/.test(pg.text) && /販売価格/.test(pg.text) && !/在庫番号|仕入者/.test(pg.text);
+const OTHER_COLS = [['model', /^販売車$/], ['content', /^内容$/], ['cost', /^仕入価格/], ['added_value', /^付加価値/], ['price', /^販売価格/], ['gross_profit', /^粗利(?!率)/], ['sales_rep', /^担当者?$/], ['destination', /^販売先$/]];
+function parseOther(pg){
+  const head = pg.lines.find(l => l.items.some(i => /^内容$/.test(i.s)) && l.items.some(i => /仕入価格/.test(i.s))); if (!head) return null;
+  const cols = {}; OTHER_COLS.forEach(([k, re]) => { const it = head.items.find(i => re.test(i.s)); if (it) cols[k] = (it.x + it.x2) / 2; });
+  if (['content', 'cost', 'price', 'gross_profit'].some(k => cols[k] == null)) return null;
+  const hh = head.h, numKeys = ['cost', 'added_value', 'price', 'gross_profit'].filter(k => cols[k] != null);
+  const totalItem = pg.items.find(i => i.y > head.y && /^(合計|合\s*計|台あたり)$/.test(i.s));
+  const bottom = totalItem ? totalItem.y - totalItem.h * 0.6 : Infinity;
+  const body = pg.items.filter(i => i.y > head.y + hh * 0.5 && i.y < bottom && !/^[（(]?税抜[)）]?$/.test(i.s));
+  // 金額は「右端より左にある見出しのうち一番右」の列。金額の列より右の文字は担当者・販売先
+  const firstNum = cols.cost - hh * 2;
+  const numCol = it => { let c = null; numKeys.forEach(k => { if (cols[k] < it.x2 + 0.5) c = k; }); return c; };
+  const isMoney = it => isNumTok(it.s) && it.x > firstNum - hh * 2 && numCol(it) && (cols.sales_rep == null || it.x2 < cols.sales_rep);
+  const rows = pg.lines.filter(l => l.y < bottom && l.y > head.y + hh * 0.5).filter(l => { const ks = l.items.filter(isMoney).map(numCol); return ks.includes('price') && ks.includes('gross_profit'); }).map(l => ({y:l.y, items:[]}));
+  if (!rows.length) return {rows:[]};
+  const gap = rows.length > 1 ? median(rows.slice(1).map((r, i) => r.y - rows[i].y)) : hh * 3;
+  body.forEach(it => { let b = rows[0]; rows.forEach(r => { if (Math.abs(r.y - it.y) < Math.abs(b.y - it.y)) b = r; }); if (Math.abs(b.y - it.y) <= gap * 0.6) b.items.push(it); });
+  // 「販売車」と「内容」は左寄せなので、見出しが列の中央にあることから列の境目を求める
+  const isNo = i => /^\d{1,2}$/.test(i.s) && cols.model != null && i.x2 < cols.model - hh * 2;
+  const lefts = rows.flatMap(r => { const l = r.items.filter(i => !isMoney(i) && i.x2 < cols.cost).sort((a, b) => a.x - b.x); return l.length && isNo(l[0]) ? [l[0].x2 + hh * 0.6] : l.slice(0, 1).map(i => i.x); });
+  const edge = cols.model != null && lefts.length ? 2 * cols.model - Math.min(...lefts) : -Infinity;
+  const txt = its => normName(its.sort((a, b) => a.y - b.y || a.x - b.x).map((i, j, a) => (j && Math.abs(i.y - a[j-1].y) < i.h * 0.5 ? ' ' : '') + i.s).join(''));
+  return {rows:rows.map((r, n) => {
+    const o = {no:n + 1, cost:null, added_value:null, price:null, gross_profit:null}, t = {model:[], content:[], sales_rep:[], destination:[]};
+    r.items.forEach(it => {
+      if (isMoney(it)){ o[numCol(it)] = toNum(it.s); return; }
+      const cx = (it.x + it.x2) / 2;
+      if (cx > cols.gross_profit){ const a = cols.sales_rep, b = cols.destination; t[a == null || (b != null && Math.abs(cx - b) < Math.abs(cx - a)) ? 'destination' : 'sales_rep'].push(it); return; }
+      if (isNo(it)) return;
+      t[it.x < edge - hh * 0.8 ? 'model' : 'content'].push(it);
+    });
+    Object.keys(t).forEach(k => { o[k] = txt(t[k]); });
+    return o;
+  })};
+}
 valueBelow = function(pg, lab){ if (!lab) return null;
   const c = pg.items.filter(i => isNumTok(i.s) && (/率/.test(lab.s) || !/[%％]$/.test(i.s)) && i.y > lab.y + lab.h * 0.4 && i.y < lab.y + lab.h * 4 && i.x2 > lab.x - lab.h && i.x < lab.x2 + lab.h * 6)
     .sort((a, b) => (a.y - b.y) || Math.abs(a.x - lab.x) - Math.abs(b.x - lab.x));
@@ -356,7 +404,9 @@ extractPdfLocal = async function(file, onStatus){
   const missed = [];
   pages.forEach((pg, pi) => {
     const before = x.kinds.length;
-    if (/仕入/.test(pg.text) && /販売価格|販売車/.test(pg.text) && !x.kinds.includes('sales_detail')){
+    if (isOtherSales(pg)){
+      const o = parseOther(pg); if (o && o.rows.length && !x.kinds.includes('other_sales')){ x.kinds.push('other_sales'); x.other_rows = o.rows; }
+    } else if (/仕入/.test(pg.text) && /販売価格|販売車/.test(pg.text) && !x.kinds.includes('sales_detail')){
       const s = parseSales(pg); if (s && s.rows.length){ x.kinds.push('sales_detail'); x.sales_rows = s.rows; }
     }
     if ((/進捗率/.test(pg.text) || (pg.ocr && ['社員名','目標','実績','見込','見通','残り','TOTAL'].filter(w => pg.text.includes(w)).length >= 3)) && !x.kinds.includes('staff_progress')){
@@ -366,8 +416,17 @@ extractPdfLocal = async function(file, onStatus){
   });
   if (x.kinds.length && pages.some(p => p.ocr)){
     x.ocr = true;
-    if (x.header.store) x.header.store = snapName(x.header.store.replace(/店舗弄$/, '店舗型'), stores());
+    if (x.header.store){ // 店舗名は番号（64: など）が合う登録済みの店舗にそろえる。途中で切れた名前は使わない
+      const ks = [...new Set([...stores(), ...(typeof storeSettings !== 'undefined' ? storeSettings.map(z => z.store) : []), draft.store].filter(Boolean))];
+      const raw = x.header.store.replace(/店舗弄$/, '店舗型'), no = raw.split(':')[0];
+      const hit = ks.find(k => k.split(':')[0] === no);
+      if (hit) x.header.store = hit; else if (/店舗|型$/.test(raw)) x.header.store = raw; else delete x.header.store;
+    }
+    const hy = t => String(t || '').replace(/([0-9A-Z])\s*[ー－―–]\s*(?=[0-9A-Z])/g, '$1-').replace(/[ー－―–]$/, '-').replace(/^[^0-9A-Z]+(?=[0-9A-Z])/, '');
+    (x.other_rows || []).forEach(r => { r.model = hy(r.model); });
+    (x.sales_rows || []).forEach(r => { r.model = hy(r.model); const m = /^(.*?)\s*(対象車)$/.exec(r.destination || ''); if (m){ r.destination = m[1]; r.campaign_pt = m[2]; } });
     const known = (x.staff || []).map(s => s.name).concat(reports.flatMap(r => (r.staff || []).map(s => s.name)));
+    (x.other_rows || []).forEach(r => { r.sales_rep = snapName(r.sales_rep || '', known.concat((x.sales_rows || []).map(z => z.sales_rep), draft.sales_rows.map(z => z.sales_rep || ''))); });
     (x.sales_rows || []).forEach(r => { r.sales_rep = snapName(r.sales_rep || '', known); r.buyer = snapName((r.buyer || '').replace(/\(AA\)$/, ''), known) + (/\(AA\)$/.test(r.buyer || '') ? '(AA)' : ''); });
     x.warnings = missed.map(n => `${n}ページ目からは表を読み取れませんでした`).concat(checkOcr(x, pages));
     // 検算に落ちる行が半分以上なら読み取り失敗とみなし、フォームには入れない
@@ -378,7 +437,7 @@ extractPdfLocal = async function(file, onStatus){
     }
     if (pages.skipped) x.warnings.push(`画像のページは1ファイル${OCR_MAX_PAGES}ページまでです。残り${pages.skipped}ページは読んでいません`);
   }
-  if (!x.kinds.length) throw new Error(pages.some(p => p.ocr) ? '画像から表を読み取れませんでした。画像が粗いか、ぼやけている可能性があります。拡大して撮り直すか、ExcelからPDF保存したものを使ってください' : '販売明細・社員別進捗の表が見つかりませんでした（「解析テキスト」を確認してください）');
+  if (!x.kinds.length) throw new Error(pages.some(p => p.ocr) ? '画像から表を読み取れませんでした。画像が粗いか、ぼやけている可能性があります。拡大して撮り直すか、ExcelからPDF保存したものを使ってください' : '販売明細・その他売上・社員別進捗の表が見つかりませんでした（「解析テキスト」を確認してください）');
   return x;
 };
 runExtract = async function(){
